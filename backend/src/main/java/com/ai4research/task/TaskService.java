@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +55,7 @@ public class TaskService {
             }
         }
 
+        Map<String, Object> options = normalizeOptions(request.options());
         Project project = projectRepository.findFirstByOwnerIdOrderByCreatedAtAsc(userId).orElseGet(() -> {
             Project created = new Project(
                     UUID.randomUUID().toString(),
@@ -79,7 +81,7 @@ public class TaskService {
         task.setProjectId(project.getId());
         task.setQuestion(request.question().trim());
         task.setKeywordsJson(toJson(keywords));
-        task.setOptionsJson(toJson(request.options() == null ? Map.of() : request.options()));
+        task.setOptionsJson(toJson(options));
         task.setStatus(TaskStatus.PENDING);
         task.setProgress(0);
         task.setIdempotencyKey(normalizedKey);
@@ -177,6 +179,50 @@ public class TaskService {
             }
         }
         return new ArrayList<>(values);
+    }
+
+    static Map<String, Object> normalizeOptions(Map<String, Object> input) {
+        if (input == null || input.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> options = new LinkedHashMap<>(input);
+        Object raw = options.get("reference_count");
+        if (raw == null) {
+            return options;
+        }
+        int count;
+        if (raw instanceof Number number) {
+            double value = number.doubleValue();
+            if (!Double.isFinite(value) || value != Math.rint(value)) {
+                throw invalidReferenceCount();
+            }
+            count = number.intValue();
+        } else if (raw instanceof String text) {
+            String trimmed = text.trim();
+            if (trimmed.isEmpty()) {
+                options.remove("reference_count");
+                return options;
+            }
+            try {
+                count = Integer.parseInt(trimmed);
+            } catch (NumberFormatException ex) {
+                throw invalidReferenceCount();
+            }
+        } else {
+            throw invalidReferenceCount();
+        }
+        if (count < 2 || count > 200) {
+            throw invalidReferenceCount();
+        }
+        options.put("reference_count", count);
+        return options;
+    }
+
+    private static ApiException invalidReferenceCount() {
+        return new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_REFERENCE_COUNT",
+                "参考文献数量需要在 2 到 200 之间");
     }
 
     private String normalizeIdempotencyKey(String key) {

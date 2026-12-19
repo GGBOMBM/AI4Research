@@ -1,6 +1,6 @@
 # AI4Research 整体架构设计
 
-> 版本：v0.11（per-user 解析容器池 / 多实例 Agent）  
+> 版本：v0.12（单任务参考文献数量 / 多实例 Agent）  
 > 日期：2026-12-19  
 > 配套文件：[架构图 PNG](architecture.png)、[`.env.example`](../.env.example)、[项目 README](../README.md)。本地探测/生成脚本位于 `scripts/`，该目录已加入 `.gitignore`，不随仓库分发。
 
@@ -187,7 +187,7 @@ flowchart TB
 
 ### 4.1 Vue 3 SPA
 
-- 创建研究任务、选择检索范围、填写关键词 / 研究问题。
+- 创建研究任务、选择检索范围、填写关键词 / 研究问题，并可输入当前任务的参考文献数量（2–200 的整数，未填则使用系统默认）。
 - 展示检索到的文献列表、筛选状态、大纲确认界面。
 - 展示综述正文（Markdown + KaTeX）、点击引用定位到论文与证据片段。
 - PDF 预览、导出（Markdown / DOCX / PDF）。
@@ -245,7 +245,7 @@ flowchart TB
 |---|---|---|---|---|
 | `query_expand` | 研究问题 → 中英文检索短语、同义词 | `question` | `queries[]` | Chat |
 | `search` | OpenAlex / arXiv / Crossref 多源检索、来源记录 | `queries[]` | `papers[]` | 工具为主，无 LLM |
-| `dedupe_rank` | 去重、相关性排序与初筛 | `papers[]` | `ranked_papers[]` | BGE Rerank |
+| `dedupe_rank` | 去重、相关性排序与初筛；按任务的 `options.reference_count` 或全局 `AGENT_MAX_PAPERS` 截断 | `papers[]` | `ranked_papers[]` | BGE Rerank |
 | `fetch_fulltext` | 抓取开放获取 PDF、GROBID 结构化解析 / pypdf（或一次性容器沙箱含 OCR）/ 章节标注；失败退回摘要并标记证据等级 | 论文引用 | `fulltexts{}`、证据等级 | GROBID（可选）/ parser 沙箱（可选，含 Poppler/Tesseract）/ pypdf / Tesseract（可选），无 LLM |
 | `extract_notes` | 从摘要 / 全文切分证据片段，保留 `fulltext:methods` 等章节标签，按问题关键词选片段 | 论文文本 | `notes[]` | 规则为主；LLM 结构化抽取为后续 |
 | `retrieve_evidence` | 对候选片段做 BGE Embedding、写入 Milvus 并召回 | 笔记、问题 | `evidence[]` | Embedding + 向量检索 |
@@ -537,7 +537,7 @@ RERANK_API_KEY=
 
 v0.5 新增的业务鉴权配置：`JWT_SECRET`、`APP_ADMIN_USERNAME`、`APP_ADMIN_PASSWORD`、`APP_ADMIN_DISPLAY_NAME`、`APP_QUOTA_DAILY_LIMIT`、`APP_TIMEZONE`、`APP_CORS_ALLOWED_ORIGINS`、`APP_REGISTRATION_ENABLED`；Java 与 Agent 之间的内部调用使用 `AGENT_BASE_URL`、可选的 `AGENT_BASE_URLS`（多实例逗号分隔，覆盖前者）与 `AGENT_INTERNAL_TOKEN`。v0.11 新增 `AGENT_PARSER_POOL_ENABLED`、`AGENT_PARSER_POOL_IDLE_SECONDS` 与 `AGENT_INSTANCE_ID`。
 
-v0.6 新增配置：`AGENT_DATA_DIR`（Checkpoint / 运行快照目录，默认 `agent/.data`）、`AGENT_OUTLINE_MAX_CHARS`、`AGENT_MAX_FULLTEXT_PAPERS`、`AGENT_FULLTEXT_CHUNKS_PER_PAPER`、`AGENT_FULLTEXT_TIMEOUT_SECONDS`、`AGENT_FULLTEXT_MAX_BYTES`、`AGENT_FULLTEXT_MAX_PAGES`、`AGENT_FULLTEXT_MAX_CHARS`；导出使用 `PANDOC_PATH`、`PANDOC_PDF_ENGINE`、`PANDOC_CJK_FONT`、`PANDOC_TIMEOUT_SECONDS`。
+v0.6 新增配置：`AGENT_DATA_DIR`（Checkpoint / 运行快照目录，默认 `agent/.data`）、`AGENT_OUTLINE_MAX_CHARS`、`AGENT_MAX_PAPERS`（默认 6）、`AGENT_MAX_FULLTEXT_PAPERS`、`AGENT_FULLTEXT_CHUNKS_PER_PAPER`、`AGENT_FULLTEXT_TIMEOUT_SECONDS`、`AGENT_FULLTEXT_MAX_BYTES`、`AGENT_FULLTEXT_MAX_PAGES`、`AGENT_FULLTEXT_MAX_CHARS`；导出使用 `PANDOC_PATH`、`PANDOC_PDF_ENGINE`、`PANDOC_CJK_FONT`、`PANDOC_TIMEOUT_SECONDS`。
 
 v0.7 新增配置：`AGENT_TOKEN_BUDGET`、`AGENT_AUTO_RETRIES`、`AGENT_OCR_ENABLED`、`AGENT_OCR_LANGUAGES`、`AGENT_OCR_MIN_TEXT_CHARS`、`AGENT_OCR_MAX_PAGES`、`AGENT_OCR_DPI`、`AGENT_OCR_TIMEOUT_SECONDS`、`AGENT_OCR_TESSERACT_PATH`、`AGENT_OCR_PDFTOPPM_PATH`、`AGENT_OCR_TESSDATA_DIR`、`AGENT_STREAM_MAX_RECONNECTS`、`TASK_RECOVERY_INTERVAL_MS`、`TASK_RECOVERY_INITIAL_DELAY_MS`、`TASK_RECOVERY_STALE_SECONDS`；账号安全使用 `APP_EMAIL_VERIFICATION_REQUIRED`、`APP_WEB_BASE_URL`、`MAIL_ENABLED`、`MAIL_HOST` / `MAIL_PORT` / `MAIL_USERNAME` / `MAIL_PASSWORD` / `MAIL_FROM` / `MAIL_SMTP_AUTH` / `MAIL_STARTTLS` / `MAIL_VERIFY_TTL_HOURS` / `MAIL_RESET_TTL_MINUTES`；导出缓存 / 模板使用 `PANDOC_DOCX_REFERENCE_DOC`、`PANDOC_PDF_HEADER_INCLUDE`、`PANDOC_PDF_TEMPLATE`、`EXPORT_CACHE_VERSION`。
 
@@ -555,10 +555,11 @@ v0.9 新增配置：`AGENT_CHECKPOINT_BACKEND`（`sqlite` / `postgres`）、`AGE
 - **2026-12-18 v0.7 实测**：Redis Stream 任务队列消费确认；两个后端实例（8080 / 8081）共享 Redis，8080 上取消的任务事件被 8081 的 SSE 收到；真实任务在 WRITING 阶段终止 Agent 后，重启自动从 Checkpoint 恢复并完成，Java 重新连接；合成任务验证 Java 恢复扫描；LangGraph `ainvoke(None)` 与节点自动重试单测通过。`model_usage` 自动写入 6 条（Chat / Embedding / Rerank），用量 API 与页面显示 31,125 / 200,000 tokens；导出缓存 MISS → HIT；扫描 PDF 的 Tesseract OCR 抽取通过；SMTP 测试完成注册验证、忘记密码、重置密码与管理员直接重置；前端浏览器 smoke 覆盖账号安全页面与用量面板；Agent unittest 11 项通过。
 - **2026-12-19 v0.8 实测**：真实任务在 WRITING 阶段停止 Agent，Java 将任务判为 `FAILED` 后重启 Agent 并调用 `POST /api/tasks/{id}/retry`，Agent 重新挂接 RUNNING run，任务经 `RETRYING` 最终完成；浏览器失败页“从失败处重试”按钮、确认弹窗、SSE 重连与最终综述展示通过，浏览器无控制台错误。合成 `run.retried` 事件验证 `TaskSseService` 从 Last-Event-ID 0 重放时过滤旧 `run.failed`；FAILED run 的 Checkpoint 重试与缺失 Checkpoint 拒绝逻辑有 Agent 单测。GROBID 0.9.1-crf 容器实测：arXiv PDF 抽取 28,304 字符，识别 Abstract / Introduction / Background / Results / Conclusion 章节，完整 `fetch_text` 路径确认优先使用 GROBID；Agent unittest 16 项、Java unittest 7 项通过。
 - **2026-12-19 v0.9 实测**：两个使用不同本地数据目录的 Agent 实例共享 Postgres Checkpointer 与 Redis 运行快照；A 创建 run 到 AWAITING_CONFIRM 后 B 能读取同一状态，A 确认并进入 WRITING 后终止，B 在心跳扫描中等待 advisory lock 释放后自动从同一 `thread_id` 续跑至 COMPLETED，Postgres 中该 run 有 13 条 Checkpoint 记录。验证了 Windows SelectorEventLoop 启动器、无本地文件共享的运行快照、跨实例事件/状态读取与唯一执行者约束。共享测试 run 随后从 Redis / Postgres / MinIO / Milvus 清理。
-- **2026-12-19 v0.9 解析沙箱实测**：`ai4research-pdf-parser:local` 镜像构建成功；3 页样例 PDF 经无网络、只读、cap drop、内存/PID 限额、非 root UID 的容器解析出 8,930 字符；命令带 `ai4r.user_id` / `ai4r.task_id` 标签。单元测试覆盖容器参数与失败处理。当前 Windows Docker Desktop 下单次容器启动耗时有明显波动（数十秒），默认关闭；GROBID 仍是默认推荐的结构化解析路径。最终 Agent unittest 21 项、Java unittest 12 项通过。
+- **2026-12-19 v0.9 解析沙箱实测**：`ai4research-pdf-parser:local` 镜像构建成功；3 页样例 PDF 经无网络、只读、cap drop、内存/PID 限额、非 root UID 的容器解析出 8,930 字符；命令带 `ai4r.user_id` / `ai4r.task_id` 标签。单元测试覆盖容器参数与失败处理。当前 Windows Docker Desktop 下单次容器启动耗时有明显波动（数十秒），默认关闭；GROBID 仍是默认推荐的结构化解析路径。最终 Agent unittest 26 项、Java unittest 15 项通过。
 - **2026-12-19 v0.10 OCR 沙箱实测**：镜像加入 Poppler 与 Tesseract 英文数据（184 MB）；图像型扫描 PDF 在无网络/只读/非 root 容器中通过 OCR 提取 642 字符，完整 `PdfTextService.fetch_text` 路径返回 642 字符；单元测试覆盖 OCR 参数传递。当前 Windows Docker Desktop 下单次容器启动耗时有波动，默认关闭。
 - **2026-12-19 v0.11 per-user 容器池实测**：同一用户的连续两次解析使用同一容器，耗时 2.19s 与 0.13s，结果一致；同一容器随后完成图像型 PDF OCR（1.73s，642 字符），测试结束容器被回收。帧协议单元测试覆盖错误响应后继续处理下一请求。
 - **2026-12-19 v0.11 Java cancel/retry 实测**：双 Agent 测试后端在 WRITING 阶段取消任务，Java 成功路由到持有 run 的 Agent，任务变为 CANCELLED；另建任务后停止两个有效 Agent，以不可用 LLM 地址启动故障 Agent，任务真实进入 FAILED（模型服务暂时不可用），重启两个有效 Agent 后调用 retry，从共享 Checkpoint 恢复并 COMPLETED（综述 41,508 字符）。MinerU 因本机无安装、无镜像且无 GPU，仅完成可行性评估，未接入未验证路径。
+- **2026-12-19 v0.12 单任务参考文献数量实测**：`reference_count=1` 被 API 以 400 `INVALID_REFERENCE_COUNT` 拒绝且不消耗额度；`reference_count=4` 的任务在 Checkpoint 中选出 4 篇 `ranked_papers`（index 1–4）；该任务写作阶段曾遇到上游 LLM 503，重试后完成，最终综述 26,557 字符且包含 4 条参考文献；未设置时回退 `AGENT_MAX_PAPERS=6`。
 - **2026-12-19 v0.10 多 Agent Java 实测**：测试后端以 `AGENT_BASE_URLS` 指向 8001 / 8002 两个集群 Agent。任务启动落在 A、事件流连接 B；终止 B 后 Java 事件流自动切到 A；重启 B 后再终止持有 run 的 A，Java 事件流切回 B，B 通过周期恢复扫描从 Postgres Checkpoint 恢复，任务最终 COMPLETED（综述 40,464 字符）。Java 单测覆盖启动/重试/取消/事件流故障转移，Agent 单测覆盖非 owner 取消被拒绝。测试后端与临时 Agent 已停止并清理，生产 8080 恢复单 Agent 默认。 
 - **单元测试**：节点输入输出、工具 schema、去重、引用匹配、状态 reducer。
 - **端到端**：一个主题从创建任务到导出，全链路可在 UI 看到节点进度与证据链。
@@ -610,3 +611,4 @@ v0.9 新增配置：`AGENT_CHECKPOINT_BACKEND`（`sqlite` / `postgres`）、`AGE
 | v0.9 | 2026-12-19 | 新增可选 Postgres Checkpointer + Redis 运行快照 + Postgres advisory lock 的共享 Checkpoint / 多实例 Agent 恢复模式；新增 Windows `run_agent.py` SelectorEventLoop 启动器；新增可选 per-task pypdf 解析沙箱镜像与容器隔离；完成跨实例 WRITING 故障转移与解析沙箱验证 |
 | v0.10 | 2026-12-19 | Java 支持多个 Agent 地址的轮询与启动/恢复/重试/取消/事件流故障转移；Agent 非 owner 取消返回 409 并持有租约校验；完成 Java + 双 Agent 的流故障转移与 owner 故障恢复联调；解析沙箱加入 Poppler/Tesseract OCR 与参数传递 |
 | v0.11 | 2026-12-19 | 新增可选 per-user 长期解析容器池与二进制帧协议、空闲回收和失败回退；容器复用/OCR 实测通过；完成 Java 多 Agent cancel/retry 真实任务联调；完成 MinerU 可行性评估 |
+| v0.12 | 2026-12-19 | 新增单任务参考文献数量输入（`options.reference_count`，2–200），未设置时回退 `AGENT_MAX_PAPERS`；后端校验、Agent 截断与前端新任务表单联动；目标较大时扩大检索候选预算 |

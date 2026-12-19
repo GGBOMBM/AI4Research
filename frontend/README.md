@@ -52,7 +52,7 @@ src/
 | `/reset-password` | 重置密码：从查询参数读取 token，新密码 + 确认，成功后前往登录；失效令牌提示 |
 | `/verify-email` | 邮箱验证：挂载时自动验证一次性 token，展示成功 / 失败，重复挂载或刷新不重复消费 |
 | `/` | 工作台：问候语、额度卡片（3 个每日名额）、开始新研究、最近任务、研究流程说明 |
-| `/tasks/new` | 新建研究：研究问题、关键词、额度提示、幂等键提交、429 处理 |
+| `/tasks/new` | 新建研究：研究问题、关键词、可选参考文献数量、额度提示、幂等键提交、429 处理 |
 | `/tasks/:id` | 任务详情：进度、SSE 时间线、实时动态、人工确认 / 编辑大纲、取消任务、综述正文与 Markdown / DOCX / PDF 导出、来源与核验卡片、模型用量 |
 | `/account` | 账号设置：只读账号信息、更新显示名称 / 邮箱、邮箱验证状态与重发邮件、修改密码并自动维持当前登录会话 |
 | `/admin/users` | 管理员用户管理：搜索、分页、启用状态、角色调整、邮箱验证状态、重置用户密码、确认与错误处理 |
@@ -86,7 +86,7 @@ src/
 - 注册：用户名 3–32 位、以字母/数字开头且只含字母数字 `. _ -`；密码 8–72 位；显示名称选填；邮箱在默认模式选填，要求邮箱验证模式下必填。这些限制与当前后端 `RegisterRequest` 校验一致，前端先做校验以提供即时中文提示。默认模式注册返回 token；要求邮箱验证的模式可能返回 `token: null`、`email_verification_pending: true`，缺少邮箱时返回 `EMAIL_REQUIRED`，邮箱占用返回 `EMAIL_TAKEN`。
 - 登录与用户视图：`AuthResponse` 的 `email_verification_pending` 表示邮箱尚未验证；`UserView` / `AdminUserView` 新增 `email_verified`（前端缺少该字段时按未验证展示）。要求验证的账号登录未验证时返回 `EMAIL_NOT_VERIFIED`；旧响应仍可正常展示。
 - 邮箱与密码恢复：`POST /auth/verify-email`（`{token}`）、`POST /auth/resend-verification`（`{email}`）、`POST /auth/forgot-password`（`{email}`）、`POST /auth/reset-password`（`{token, new_password}`，密码 8–72 位）；管理员重置密码为 `POST /admin/users/{id}/reset-password`（`{new_password}`，密码 8–72 位，返回 AdminUserView）。这些接口都是公开的（管理员重置除外）；`MAIL_UNAVAILABLE`、`INVALID_ACCOUNT_TOKEN`、`EMAIL_NOT_VERIFIED`、`EMAIL_REQUIRED`、`EMAIL_TAKEN`、`EMAIL_MISSING`、`CANNOT_RESET_SELF`、`PASSWORD_UNCHANGED` 均有中文错误映射。
-- 新建任务：研究问题 3–2000 字符；关键词最多 20 个、单个不超过 100 字符，与后端 `CreateTaskRequest` 一致。
+- 新建任务：研究问题 3–2000 字符；关键词最多 20 个、单个不超过 100 字符；参考文献数量使用输入框，可填 2–200 的整数，不填时不传 `options.reference_count`，由 Agent 使用全局默认值。值与后端校验一致。
 - 账号资料：显示名称与邮箱都可选填；清空后保存时提交空字符串而不是省略字段，由后端执行“显示名称回退为用户名 / 清空邮箱”的语义。密码修改会返回新的 `token / user / quota`，并立即使旧 token 失效。
 - 人工确认与取消：`POST /tasks/{id}/confirm` 接收 `{outline}`，`outline` 可为空字符串，最大 8000 字符；`POST /tasks/{id}/cancel` 不需要请求体。两者都返回当前 TaskView。前端处理 `TASK_NOT_AWAITING_CONFIRM`、`TASK_BUSY`、`AGENT_UNAVAILABLE`、`TASK_NOT_FOUND` 等错误码，并在确认 / 取消成功但 SSE 尚未更新时保持状态一致。
 - 综述导出：`GET /tasks/{id}/exports/{format}`，`format` 为 `md` / `docx` / `pdf`，返回二进制与 `Content-Disposition: attachment`。下载请求覆盖 `Accept` 为 `*/*` 并延长客户端超时至 150 秒（服务端默认 Pandoc 超时 120 秒），不使用裸 `<a href>` 绕过 JWT。`UNSUPPORTED_EXPORT_FORMAT`、`EXPORT_ENGINE_UNAVAILABLE`、`EXPORT_FAILED`、`EXPORT_TIMEOUT` 均有中文提示。

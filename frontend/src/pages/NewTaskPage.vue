@@ -28,6 +28,8 @@ const MAX_QUESTION_LENGTH = 2000
 const MIN_QUESTION_LENGTH = 3
 const MAX_KEYWORDS = 20
 const MAX_KEYWORD_LENGTH = 100
+const REFERENCE_COUNT_MIN = 2
+const REFERENCE_COUNT_MAX = 200
 
 interface ExamplePrompt {
   title: string
@@ -61,6 +63,7 @@ const auth = useAuthStore()
 
 const question = ref('')
 const keywordInput = ref('')
+const referenceCountInput = ref('')
 const questionError = ref('')
 const submitError = ref('')
 const submitting = ref(false)
@@ -91,7 +94,24 @@ const quotaLimit = computed(() => {
 })
 const resetText = computed(() => formatQuotaReset(auth.quota?.resets_at))
 
-watch([question, keywordInput], () => {
+const referenceCountError = computed(() => {
+  const raw = referenceCountInput.value.trim()
+  if (!raw) return ''
+  if (!/^\d+$/.test(raw)) return '请输入整数。'
+  const value = Number(raw)
+  if (value < REFERENCE_COUNT_MIN || value > REFERENCE_COUNT_MAX) {
+    return `参考文献数量需要在 ${REFERENCE_COUNT_MIN} 到 ${REFERENCE_COUNT_MAX} 之间。`
+  }
+  return ''
+})
+
+const selectedReferenceCount = computed<number | undefined>(() => {
+  if (referenceCountError.value) return undefined
+  const raw = referenceCountInput.value.trim()
+  return raw ? Number(raw) : undefined
+})
+
+watch([question, keywordInput, referenceCountInput], () => {
   questionError.value = ''
   submitError.value = ''
   idempotencyKey.value = null
@@ -161,10 +181,18 @@ async function handleSubmit(): Promise<void> {
     submitError.value = keywordError.value
     return
   }
+  if (referenceCountError.value) {
+    submitError.value = referenceCountError.value
+    return
+  }
 
-  const payload: TaskCreatePayload = parsedKeywords.value.length
-    ? { question: trimmedQuestion, keywords: parsedKeywords.value }
-    : { question: trimmedQuestion }
+  const payload: TaskCreatePayload = {
+    question: trimmedQuestion,
+    ...(parsedKeywords.value.length ? { keywords: parsedKeywords.value } : {}),
+    ...(selectedReferenceCount.value !== undefined
+      ? { options: { reference_count: selectedReferenceCount.value } }
+      : {}),
+  }
 
   // 同一次提交（包括网络失败后的重试）复用同一个幂等键；输入变化时 watch 会重置。
   const signature = JSON.stringify(payload)
@@ -312,6 +340,34 @@ onMounted(() => {
             </div>
           </div>
 
+          <div class="field-block">
+            <div class="field-label-row">
+              <label for="reference-count" class="field-label">
+                参考文献数量
+                <span class="optional-mark">选填</span>
+              </label>
+            </div>
+            <el-input
+              id="reference-count"
+              v-model="referenceCountInput"
+              type="number"
+              min="2"
+              max="200"
+              step="1"
+              inputmode="numeric"
+              placeholder="使用系统默认"
+              :aria-invalid="referenceCountError ? 'true' : undefined"
+              aria-describedby="reference-count-hint"
+              class="reference-count-input"
+            />
+            <p id="reference-count-hint" class="field-hint">
+              可填 2–200 的整数；只影响当前任务最终纳入的参考文献数量，不填则使用系统默认值。实际数量可能少于上限，设置越大检索与生成耗时、token 消耗越高。
+            </p>
+            <p v-if="referenceCountError" class="field-error" role="alert">
+              {{ referenceCountError }}
+            </p>
+          </div>
+
           <div v-if="submitError" class="submit-error" role="alert">
             <el-icon aria-hidden="true"><CircleCloseFilled /></el-icon>
             <div>
@@ -429,6 +485,10 @@ onMounted(() => {
 
 .field-block + .field-block {
   margin-top: 22px;
+}
+
+.reference-count-input {
+  width: 180px;
 }
 
 .field-label-row {

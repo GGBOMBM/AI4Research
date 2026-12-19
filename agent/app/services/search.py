@@ -101,6 +101,21 @@ def dedupe_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(merged.values())
 
 
+def search_result_counts(target_papers: int | None) -> tuple[int, int, int]:
+    """Per-query result budgets for OpenAlex, Crossref and arXiv.
+
+    Small requests keep the original small budgets. Larger per-task reference
+    targets fetch progressively more candidates; the caps keep the external
+    API load bounded.
+    """
+    if target_papers is None or target_papers <= 16:
+        return 4, 3, 3
+    openalex = max(4, min(200, (target_papers + 1) // 2))
+    crossref = max(3, min(100, (target_papers + 3) // 4))
+    arxiv = max(3, min(100, (target_papers + 3) // 4))
+    return openalex, crossref, arxiv
+
+
 class SearchService:
     """Hard-coded academic source adapters returning a normalized paper structure."""
 
@@ -108,7 +123,12 @@ class SearchService:
         self.settings = settings
         self.user_agent = "AI4Research/0.1 (academic literature research agent)"
 
-    async def search(self, queries: list[str], keywords: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    async def search(
+        self,
+        queries: list[str],
+        keywords: list[str],
+        target_papers: int | None = None,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         generated_queries: list[str] = []
         for query in queries:
             text = clean_text(query)[:250]
@@ -144,6 +164,7 @@ class SearchService:
         warnings: list[str] = []
         failures: dict[str, int] = {}
         all_papers: list[dict[str, Any]] = []
+        openalex_count, crossref_count, arxiv_count = search_result_counts(target_papers)
         timeout = httpx.Timeout(float(self.settings.search_timeout_seconds), connect=10.0)
         headers = {"User-Agent": self.user_agent}
         if self.settings.openalex_email:
@@ -162,10 +183,14 @@ class SearchService:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
             tasks = []
             for query in clean_queries:
-                tasks.append(guarded("openalex", query, self._openalex(client, query)))
-                tasks.append(guarded("crossref", query, self._crossref(client, query)))
+                tasks.append(
+                    guarded("openalex", query, self._openalex(client, query, openalex_count))
+                )
+                tasks.append(
+                    guarded("crossref", query, self._crossref(client, query, crossref_count))
+                )
             for query in arxiv_queries:
-                tasks.append(guarded("arxiv", query, self._arxiv(client, query)))
+                tasks.append(guarded("arxiv", query, self._arxiv(client, query, arxiv_count)))
             outcomes = await asyncio.gather(*tasks)
 
         for label, query, result in outcomes:
@@ -205,8 +230,16 @@ class SearchService:
             raise SearchError(f"外部数据源返回 HTTP {response.status_code}")
         raise SearchError("外部数据源请求失败")
 
-    async def _openalex(self, client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"search": query, "per-page": 4}
+    async def _openalex(
+        self,
+        client: httpx.AsyncClient,
+        query: str,
+        per_page: int = 4,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "search": query,
+            "per-page": max(1, min(200, per_page)),
+        }
         if self.settings.openalex_email:
             params["mailto"] = self.settings.openalex_email
         response = await self._get(client, "https://api.openalex.org/works", params)
@@ -261,14 +294,19 @@ class SearchService:
             )
         return papers
 
-    async def _arxiv(self, client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
+    async def _arxiv(
+        self,
+        client: httpx.AsyncClient,
+        query: str,
+        max_results: int = 3,
+    ) -> list[dict[str, Any]]:
         safe_query = self._arxiv_query(query)
         if not safe_query:
             return []
         params = {
             "search_query": f'all:"{safe_query}"',
             "start": 0,
-            "max_results": 3,
+            "max_results": max(1, min(2000, max_results)),
             "sortBy": "relevance",
             "sortOrder": "descending",
         }
@@ -318,8 +356,13 @@ class SearchService:
             )
         return papers
 
-    async def _crossref(self, client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"query": query, "rows": 3}
+    async def _crossref(
+        self,
+        client: httpx.AsyncClient,
+        query: str,
+        rows: int = 3,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"query": query, "rows": max(1, min(1000, rows))}
         if self.settings.crossref_mailto:
             params["mailto"] = self.settings.crossref_mailto
         response = await self._get(client, "https://api.crossref.org/works", params)

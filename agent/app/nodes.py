@@ -68,6 +68,29 @@ PROGRESS = {
     "finalize_end": 98,
 }
 
+REFERENCE_COUNT_MIN = 2
+REFERENCE_COUNT_MAX = 200
+
+
+def _reference_limit(run: Any, settings: Any) -> int:
+    """Return the effective paper/reference count for this run.
+
+    The global AGENT_MAX_PAPERS value is the default. A task can override it
+    with options.reference_count (or the max_references alias) for that run
+    only; values are clamped to the same safe range accepted by the API.
+    """
+    options = getattr(run, "options", None) or {}
+    raw = options.get("reference_count")
+    if raw is None:
+        raw = options.get("max_references")
+    if raw is None:
+        return max(REFERENCE_COUNT_MIN, int(settings.agent_max_papers))
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return max(REFERENCE_COUNT_MIN, int(settings.agent_max_papers))
+    return max(REFERENCE_COUNT_MIN, min(REFERENCE_COUNT_MAX, value))
+
 
 def _start(run: Any, node: str, agent: str, task_status: str, progress: int, message: str) -> None:
     run.emit(
@@ -458,8 +481,13 @@ async def search_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dic
     _start(run, "search", "Searcher", "SEARCHING", PROGRESS["search_start"], "检索 OpenAlex、arXiv 与 Crossref")
     queries = list(state.get("queries") or [])
     keywords = list(state.get("keywords") or [])
-    papers, search_warnings = await ctx.search.search(queries, keywords)
-    papers = papers[:30]
+    reference_limit = _reference_limit(run, ctx.settings)
+    papers, search_warnings = await ctx.search.search(
+        queries,
+        keywords,
+        target_papers=reference_limit,
+    )
+    papers = papers[: max(30, reference_limit)]
     warnings = _merged_warnings(state, search_warnings)
     _complete(
         run,
@@ -480,7 +508,8 @@ async def dedupe_rank_node(state: dict[str, Any], run: Any, ctx: AgentContext) -
     candidates = dedupe_papers(list(state.get("papers") or []))
     if not candidates:
         raise SearchError("没有可排序的论文")
-    candidates = candidates[:16]
+    reference_limit = _reference_limit(run, settings)
+    candidates = candidates[: max(16, reference_limit)]
     keywords = list(state.get("keywords") or [])
     rr_query = (str(state.get("question") or "") + " " + " ".join(keywords)).strip()[:500]
     documents = [
@@ -495,7 +524,7 @@ async def dedupe_rank_node(state: dict[str, Any], run: Any, ctx: AgentContext) -
         rerank_result = await ctx.model.rerank_with_usage(
             rr_query,
             documents,
-            top_n=settings.agent_max_papers,
+            top_n=reference_limit,
         )
         _record_model_usage(
             model_usage,
@@ -517,10 +546,10 @@ async def dedupe_rank_node(state: dict[str, Any], run: Any, ctx: AgentContext) -
     except AgentError as exc:
         logger.warning("Rerank failed, falling back to retrieval order: %s", exc.__class__.__name__)
         warnings.append("Rerank 服务不可用，已按检索顺序选取文献")
-        selected = candidates[: settings.agent_max_papers]
+        selected = candidates[:reference_limit]
         scored = [(paper, 0.0) for paper in selected]
 
-    selected = selected[: settings.agent_max_papers]
+    selected = selected[:reference_limit]
     if not selected:
         raise SearchError("没有筛选出可用文献")
     for index, (paper, score) in enumerate(scored[: len(selected)], start=1):

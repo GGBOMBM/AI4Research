@@ -99,7 +99,7 @@ def outline_messages(
 ) -> list[dict[str, str]]:
     chinese = is_cjk(question)
     language = "中文" if chinese else "英文"
-    source_text = "\n\n".join(_source_blocks(papers[:6])) if papers else "（无可用来源）"
+    source_text = "\n\n".join(_source_blocks(papers[:20])) if papers else "（无可用来源）"
     evidence_text = (
         "\n\n".join(_evidence_blocks(evidence[:6])) if evidence else "（没有额外的召回证据片段）"
     )

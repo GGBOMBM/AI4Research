@@ -28,6 +28,7 @@ AI4Research 是一个面向科研文献的 AI 研究助手：用户输入研究�
 - [x] 中断恢复：事件持久化、Agent 重启自动续跑 RUNNING/PENDING、Java 恢复扫描与节点自动重试
 - [x] 失败任务手动重试：`POST /api/tasks/{id}/retry` 从历史 Checkpoint 续跑；详情页按钮、`RETRYING` 状态与 SSE 过期失败事件过滤
 - [x] 全文增强：GROBID TEI 结构化解析（可选）、章节识别（Abstract / Methods / Results 等）与可选 Tesseract OCR 回退
+- [x] 参考文献数量：全局默认 `AGENT_MAX_PAPERS=6`；新建任务可输入 2–200，仅影响当前任务，不填则使用默认值
 - [x] 导出缓存（MinIO）与可配置 DOCX / PDF 模板
 - [x] 邮箱验证、找回密码、管理员直接重置密码
 - [x] 共享 Checkpoint / 多 Agent 实例：Postgres Checkpointer + Redis 运行快照 + Postgres advisory lock，跨实例故障转移已联调
@@ -155,6 +156,7 @@ pnpm dev
 
 - 导出使用后端配置项 `PANDOC_PATH`、`PANDOC_PDF_ENGINE`、`PANDOC_CJK_FONT`、`PANDOC_TIMEOUT_SECONDS`；本机默认指向 `D:/anaconda/Scripts/pandoc.exe` 与 `xelatex`。修改后需重启后端。`PANDOC_DOCX_REFERENCE_DOC`、`PANDOC_PDF_HEADER_INCLUDE`、`PANDOC_PDF_TEMPLATE` 支持自定义模板；修改模板内容后递增 `EXPORT_CACHE_VERSION` 可使导出缓存失效。
 - 全文抓取使用 Agent 配置项 `AGENT_MAX_FULLTEXT_PAPERS`、`AGENT_FULLTEXT_CHUNKS_PER_PAPER`、`AGENT_FULLTEXT_MAX_PAGES`、`AGENT_FULLTEXT_MAX_BYTES`、`AGENT_FULLTEXT_MAX_CHARS` 与 `AGENT_FULLTEXT_TIMEOUT_SECONDS`。修改后需重启 Agent。抽取文本会识别常见论文章节标题，证据 `section` 形如 `fulltext:methods`；原文未识别出章节时回退 `fulltext`。
+- 参考文献/入选论文默认数量由 `AGENT_MAX_PAPERS` 控制（默认 6）；新建任务可输入 2–200 的整数并写入该任务的 `options.reference_count`，只影响当前任务，未填写时使用全局默认值。目标数量较大时 Agent 会扩大各检索源的候选结果数和去重/排序上限；实际参考文献数仍可能少于上限（检索结果不足、去重后较少或上游接口限流）。数量越大，检索和写作耗时、token 消耗也会明显增加。
 - GROBID 默认关闭；启动 `docker compose --profile grobid up -d grobid` 后，在根目录 `.env` 设置 `AGENT_GROBID_URL=http://127.0.0.1:8070`（超时 `AGENT_GROBID_TIMEOUT_SECONDS`，默认 120 秒）。GROBID 返回过短或失败时自动回退 pypdf / OCR。
 - PDF 解析沙箱默认关闭；构建 `ai4research-pdf-parser:local` 并设置 `AGENT_PARSER_SANDBOX_ENABLED=true` 后，pypdf 回退解析在一次性容器中执行：无网络、只读根文件系统、cap drop、只读临时目录、内存/PID 限额、以非 root UID 运行，并带 `ai4r.user_id` / `ai4r.task_id` 标签。容器只接收当前任务的一个 PDF；GROBID 仍是独立的共享服务。Linux 上容器启动较快；当前 Windows Docker Desktop 实测容器启动可能需数十秒，故默认关闭。
 - 长期 per-user 容器池：设置 `AGENT_PARSER_POOL_ENABLED=true` 后，Agent 在首次解析时为每个用户启动一个长期容器，后续请求通过帧协议在同一容器内复用，空闲超过 `AGENT_PARSER_POOL_IDLE_SECONDS` 后回收。容器仍无网络、只读、非 root、内存/PID 限额并带 `ai4r.user_id` 标签；同一用户的解析串行执行，不同用户使用不同容器。容器池失败会自动回退一次性容器。多 Agent 同机部署建议为每个 Agent 设置不同的 `AGENT_INSTANCE_ID`（留空使用 hostname-pid）。
@@ -233,7 +235,7 @@ query_expand → search → dedupe_rank → fetch_fulltext → extract_notes →
 | `/reset-password?token=…` | 设置新密码，成功后跳转登录 |
 | `/verify-email?token=…` | 邮箱验证结果页；重复挂载不会重复消费令牌 |
 | `/` | 工作台：今日额度、最近任务、研究流程说明 |
-| `/tasks/new` | 新建研究：问题、关键词、额度提示、幂等提交 |
+| `/tasks/new` | 新建研究：问题、关键词、可选参考文献数量、额度提示、幂等提交 |
 | `/tasks/:id` | 进度环、节点时间线、实时动态、可编辑大纲确认、取消任务、失败重试、综述正文、来源与证据等级、模型用量面板、Markdown / DOCX / PDF 下载 |
 | `/account` | 账号设置：资料与密码、邮箱验证状态与重发 |
 | `/admin/users` | 管理员用户管理（仅 ADMIN）；支持邮箱验证状态查看与直接重置密码 |
@@ -367,12 +369,13 @@ RERANK_MODEL=BAAI/bge-reranker-v2-m3
 - Redis 队列与多实例 SSE：直接向 Stream 入队后 worker 消费并确认；两个后端实例（8080 / 8081）共享 Redis 时，8080 上取消的任务事件在 8081 的 SSE 连接收到并关闭流。
 - 恢复专项：真实任务经过 Redis 队列、大纲确认进入 WRITING 后终止 Agent，重启 Agent 后自动从 Checkpoint 恢复并完成；Java 重连后任务状态变为 COMPLETED。另用合成运行验证了 Java 恢复扫描可重新挂接 Agent run，并验证 LangGraph `ainvoke(None)` 从 Checkpoint 续跑与节点自动重试的单测。
 - 失败任务手动重试：真实任务在 Java 判定 `Agent 服务事件流中断` 后进入 FAILED，Agent run 仍保持 RUNNING；重启 Agent 后通过 `POST /api/tasks/{id}/retry` 重新挂接，任务经 RETRYING 最终 COMPLETED。SSE 从 Last-Event-ID 0 重放时只收到 `run.retried`，不重放旧 `run.failed`；前端失败页“从失败处重试”按钮、确认弹窗、恢复后的综述展示均通过浏览器 E2E。Agent 端同时覆盖“FAILED run 从 Checkpoint 续跑”和“缺失 Checkpoint 拒绝重试”单测。
-- GROBID 结构化解析：本地 `grobid/grobid:0.9.1-crf` 容器在 8070 启动，样例 arXiv PDF 抽取 28,304 字符，分离出 Abstract / Introduction / Background / Results / Conclusion 章节；`PdfTextService.fetch_text` 完整路径确认优先使用 GROBID。Agent 单测 21 项（含 TEI 解析、mock HTTP、解析沙箱参数、OCR 参数、帧协议与集群取消归属）、Java 单测 12 项（含多 Agent 启动/重试/取消/事件流故障转移与重试事件状态变更）通过；前端 `pnpm typecheck` / `pnpm build` 通过。
+- GROBID 结构化解析：本地 `grobid/grobid:0.9.1-crf` 容器在 8070 启动，样例 arXiv PDF 抽取 28,304 字符，分离出 Abstract / Introduction / Background / Results / Conclusion 章节；`PdfTextService.fetch_text` 完整路径确认优先使用 GROBID。Agent 单测 26 项（含 TEI 解析、mock HTTP、解析沙箱参数、OCR 参数、帧协议、集群取消归属与单任务参考文献数量）、Java 单测 15 项（含多 Agent 启动/重试/取消/事件流故障转移、重试事件状态变更与参考文献数量校验）通过；前端 `pnpm typecheck` / `pnpm build` 通过。
 - 解析沙箱：`ai4research-pdf-parser:local` 镜像构建成功（184 MB，含 Poppler/Tesseract 英文数据），3 页样例 PDF 通过无网络/只读/非 root 容器解析出 8,930 字符；验证命令包含 `--network none`、`--read-only`、`--cap-drop ALL`、内存/PID 限制及 `ai4r.user_id` / `ai4r.task_id` 标签。图像型扫描 PDF 在容器内通过 Tesseract OCR 提取出 642 字符，完整 `PdfTextService.fetch_text` 路径返回 642 字符。Windows Docker Desktop 下单次容器启动波动较大（几十秒），因此默认关闭，GROBID 仍为主要的结构化解析路径。
 - 长期 per-user 解析容器池：同一用户连续两次解析耗时 2.19s 与 0.13s，容器复用后第二次解析不再承担启动开销；同一容器随后完成 OCR（1.73s，642 字符），测试结束容器被回收。单元测试覆盖帧协议在错误响应后继续处理下一请求。
 - 共享 Checkpoint / 多实例 Agent 恢复：两个使用不同本地数据目录的 Agent 实例共享 Postgres Checkpointer 与 Redis 运行快照；A 创建 run 并进入 WRITING 后被终止，B 通过周期恢复扫描在等待 advisory lock 释放后从同一 `thread_id` 续跑并完成，Postgres 中该 run 有 13 条 Checkpoint 记录。B 在 A 运行前能读取到 AWAITING_CONFIRM 状态，证明运行快照不是本地文件共享。Windows 下通过 `run_agent.py` 的 SelectorEventLoop 启动器通过。
 - Java 多 Agent 联调：测试后端配置 `AGENT_BASE_URLS` 指向两个集群 Agent。Task 启动落在 A、事件流连接 B；终止 B 后 Java 自动切换到 A 的事件流；重启 B 后终止持有 run 的 A，Java 事件流切回 B，B 通过周期恢复扫描从共享 Postgres Checkpoint 续跑，最终任务 COMPLETED，综述 40,464 字符。验证了 Java 启动/事件流故障转移、跨实例事件读取与 Agent 恢复的完整组合。测试后端与临时 Agent 已停止，测试用户/任务/产物已清理，生产 `8080` 恢复为单 Agent 默认配置。
 - Java 多 Agent cancel/retry 联调：同一双 Agent 测试后端在 WRITING 阶段调用任务取消，Java 成功路由到持有 run 的 Agent，任务进入 CANCELLED；另建任务后停止两个有效 Agent，并以不可用 LLM 地址启动故障 Agent，任务真实进入 FAILED（错误为模型服务暂时不可用），随后重启两个有效 Agent 调用 `POST /api/tasks/{id}/retry`，任务从共享 Checkpoint 恢复并 COMPLETED，综述 41,508 字符。验证了多 Agent cancel 归属、真实失败后的 retry 与共享 Checkpoint 续跑。
+- 单任务参考文献数量：`reference_count=1` 被后端以 400 `INVALID_REFERENCE_COUNT` 拒绝且不消耗额度；`reference_count=4` 的任务在 Checkpoint 中选出 4 篇 `ranked_papers`（index 1–4）；该任务写作阶段曾遇到上游 LLM 503，重试后完成，最终综述 26,557 字符且包含 4 条参考文献；未设置时回退全局 `AGENT_MAX_PAPERS=6`。
 - 模型用量：任务完成后 `model_usage` 表自动写入 6 条记录（Chat / Embedding / Rerank），`GET /api/tasks/{id}/usage` 返回 31,125 tokens 与 200,000 限额；任务详情页用量面板显示总计、输入/输出、预算条（16%）和逐节点明细，浏览器测试无控制台错误。
 - 全文增强：对 arXiv PDF 抽取文本并识别章节（测试任务出现 `fulltext:methodology`）；OCR 用本机 Tesseract 5.5.2 + Poppler 对扫描 PDF 完成抽取，证据章节与全文文本均正确。
 - 账号安全：使用本地 SMTP 测试服务完成“注册验证邮件 → 验证邮箱 → 忘记密码邮件 → 重置密码 → 旧 Token 失效”；管理员直接重置密码后用户可用新密码登录。邮箱令牌一次性校验通过。

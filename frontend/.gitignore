@@ -1,0 +1,15 @@
+node_modules
+dist
+dist-ssr
+*.local
+.vite
+*.tsbuildinfo
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json
+
+# 本地安装 / 构建辅助目录（不属于交付物）
+.pnpm-store
+.tools
+.tmp

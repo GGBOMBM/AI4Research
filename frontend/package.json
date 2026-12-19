@@ -1,0 +1,30 @@
+{
+  "name": "ai4research-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "AI4Research 前端：面向科研文献的 AI 研究工作台",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "axios": "^1.22.0",
+    "dompurify": "^3.5.1",
+    "element-plus": "^2.14.10",
+    "marked": "^16.4.2",
+    "pinia": "^3.0.4",
+    "vue": "^3.5.48",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.4",
+    "vue-tsc": "^3.4.3"
+  }
+}

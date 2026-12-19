@@ -1,0 +1,376 @@
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import re
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from typing import Any
+
+import httpx
+
+from ..config import Settings
+from ..errors import SearchError
+
+logger = logging.getLogger(__name__)
+
+ATOM_NS = {
+    "a": "http://www.w3.org/2005/Atom",
+    "arxiv": "http://arxiv.org/schemas/atom",
+}
+
+TAG_RE = re.compile(r"<[^>]+>")
+WHITESPACE_RE = re.compile(r"\s+")
+VERSION_RE = re.compile(r"v\d+$")
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def clean_text(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    text = html.unescape(TAG_RE.sub(" ", text))
+    return WHITESPACE_RE.sub(" ", text).strip()
+
+
+def normalize_doi(value: Any) -> str | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    text = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", text, flags=re.IGNORECASE)
+    text = text.strip().strip("/")
+    return text.lower() or None
+
+
+def normalize_arxiv_id(value: Any) -> str | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    text = text.rsplit("/abs/", 1)[-1]
+    text = text.rsplit("/pdf/", 1)[-1]
+    text = text.removesuffix(".pdf")
+    return VERSION_RE.sub("", text)
+
+
+def reconstruct_abstract(inverted_index: Any) -> str:
+    if not isinstance(inverted_index, dict):
+        return ""
+    positions: list[tuple[int, str]] = []
+    for word, indexes in inverted_index.items():
+        if not isinstance(indexes, list):
+            continue
+        for position in indexes:
+            if isinstance(position, int):
+                positions.append((position, str(word)))
+    positions.sort(key=lambda item: item[0])
+    return WHITESPACE_RE.sub(" ", " ".join(word for _, word in positions)).strip()
+
+
+def paper_key(paper: dict[str, Any]) -> str:
+    doi = normalize_doi(paper.get("doi"))
+    if doi:
+        return f"doi:{doi}"
+    arxiv_id = normalize_arxiv_id(paper.get("arxiv_id"))
+    if arxiv_id:
+        return f"arxiv:{arxiv_id}"
+    title = clean_text(paper.get("title", "")).lower()
+    year = paper.get("year") or ""
+    return f"title:{title}:{year}"
+
+
+def dedupe_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for paper in papers:
+        key = paper_key(paper)
+        if not key or key == "title::":
+            continue
+        if key not in merged:
+            merged[key] = paper
+            continue
+        existing = merged[key]
+        if not existing.get("abstract") and paper.get("abstract"):
+            existing["abstract"] = paper["abstract"]
+        if not existing.get("pdf_url") and paper.get("pdf_url"):
+            existing["pdf_url"] = paper["pdf_url"]
+        sources = list(dict.fromkeys((existing.get("sources") or [existing.get("source")]) + (paper.get("sources") or [paper.get("source")])) )
+        existing["sources"] = [source for source in sources if source]
+    return list(merged.values())
+
+
+class SearchService:
+    """Hard-coded academic source adapters returning a normalized paper structure."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.user_agent = "AI4Research/0.1 (academic literature research agent)"
+
+    async def search(self, queries: list[str], keywords: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+        generated_queries: list[str] = []
+        for query in queries:
+            text = clean_text(query)[:250]
+            if text and text not in generated_queries:
+                generated_queries.append(text)
+            if len(generated_queries) >= 3:
+                break
+
+        keyword_queries: list[str] = []
+        for keyword in keywords:
+            text = clean_text(keyword)[:250]
+            if text and text not in keyword_queries:
+                keyword_queries.append(text)
+            if len(keyword_queries) >= 2:
+                break
+
+        clean_queries: list[str] = []
+        for text in generated_queries + keyword_queries:
+            if text and text not in clean_queries:
+                clean_queries.append(text)
+            if len(clean_queries) >= 3:
+                break
+        if not clean_queries:
+            raise SearchError("没有可用的检索关键词")
+
+        # arXiv's query grammar is fragile with boolean expressions produced by a model;
+        # use concise user keywords when available, otherwise sanitize the generated query.
+        arxiv_queries = keyword_queries[:2] if keyword_queries else [self._arxiv_query(query) for query in generated_queries[:2]]
+        arxiv_queries = [query for query in arxiv_queries if query]
+        if not arxiv_queries:
+            arxiv_queries = [self._arxiv_query(clean_queries[0])]
+
+        warnings: list[str] = []
+        failures: dict[str, int] = {}
+        all_papers: list[dict[str, Any]] = []
+        timeout = httpx.Timeout(float(self.settings.search_timeout_seconds), connect=10.0)
+        headers = {"User-Agent": self.user_agent}
+        if self.settings.openalex_email:
+            headers["User-Agent"] = f"{self.user_agent} (mailto:{self.settings.openalex_email})"
+
+        semaphore = asyncio.Semaphore(4)
+
+        async def guarded(label: str, query: str, coro: Any) -> tuple[str, str, Any]:
+            async with semaphore:
+                try:
+                    return label, query, await coro
+                except Exception as exc:  # Source-specific failure is degraded, not fatal.
+                    logger.warning("Search source %s failed for one query: %s", label, exc.__class__.__name__)
+                    return label, query, exc
+
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+            tasks = []
+            for query in clean_queries:
+                tasks.append(guarded("openalex", query, self._openalex(client, query)))
+                tasks.append(guarded("crossref", query, self._crossref(client, query)))
+            for query in arxiv_queries:
+                tasks.append(guarded("arxiv", query, self._arxiv(client, query)))
+            outcomes = await asyncio.gather(*tasks)
+
+        for label, query, result in outcomes:
+            if isinstance(result, Exception):
+                failures[label] = failures.get(label, 0) + 1
+                continue
+            all_papers.extend(result)
+
+        if failures.get("openalex"):
+            warnings.append("OpenAlex 检索部分失败，已使用其余来源结果")
+        if failures.get("arxiv"):
+            warnings.append("arXiv 检索部分失败，已使用其余来源结果")
+        if failures.get("crossref"):
+            warnings.append("Crossref 检索失败（可能限流），已跳过该来源")
+
+        unique = dedupe_papers(all_papers)
+        if not unique:
+            raise SearchError("未检索到相关论文，请尝试更具体的关键词或调整研究问题")
+        return unique, warnings
+
+    @staticmethod
+    def _arxiv_query(query: str) -> str:
+        cleaned = str(query or "")
+        cleaned = re.sub(r'["\'()]', " ", cleaned)
+        cleaned = re.sub(r"\b(?:AND|OR|NOT)\b", " ", cleaned, flags=re.IGNORECASE)
+        cleaned = WHITESPACE_RE.sub(" ", cleaned).strip()
+        return cleaned[:200]
+
+    async def _get(self, client: httpx.AsyncClient, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
+        for attempt in range(3):
+            response = await client.get(url, params=params)
+            if response.status_code == 200:
+                return response
+            if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            raise SearchError(f"外部数据源返回 HTTP {response.status_code}")
+        raise SearchError("外部数据源请求失败")
+
+    async def _openalex(self, client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"search": query, "per-page": 4}
+        if self.settings.openalex_email:
+            params["mailto"] = self.settings.openalex_email
+        response = await self._get(client, "https://api.openalex.org/works", params)
+        body = response.json()
+        papers: list[dict[str, Any]] = []
+        for item in body.get("results", []):
+            if not isinstance(item, dict):
+                continue
+            title = clean_text(item.get("display_name"))
+            if not title:
+                continue
+            doi = normalize_doi(item.get("doi"))
+            openalex_url = item.get("id") or ""
+            openalex_id = openalex_url.rsplit("/", 1)[-1] if openalex_url else None
+            primary = item.get("primary_location") or {}
+            source_info = primary.get("source") or {}
+            venue = clean_text(source_info.get("display_name"))
+            authors = [
+                clean_text(author.get("author", {}).get("display_name"))
+                for author in (item.get("authorships") or [])
+                if isinstance(author, dict)
+            ]
+            authors = [author for author in authors if author][:20]
+            open_access = item.get("open_access") or {}
+            url = (
+                clean_text(primary.get("landing_page_url"))
+                or (f"https://doi.org/{doi}" if doi else "")
+                or clean_text(openalex_url)
+            )
+            abstract = reconstruct_abstract(item.get("abstract_inverted_index"))
+            year = item.get("publication_year")
+            if not isinstance(year, int):
+                year = 0
+            papers.append(
+                {
+                    "paper_id": f"doi:{doi}" if doi else f"openalex:{openalex_id or ''}",
+                    "title": title,
+                    "abstract": abstract[:5000],
+                    "year": year,
+                    "venue": venue,
+                    "authors": authors,
+                    "doi": doi,
+                    "arxiv_id": None,
+                    "source": "openalex",
+                    "source_id": openalex_id,
+                    "sources": ["openalex"],
+                    "url": url,
+                    "pdf_url": primary.get("pdf_url") or open_access.get("oa_url"),
+                    "fetched_at": now_iso(),
+                    "evidence_level": "abstract",
+                }
+            )
+        return papers
+
+    async def _arxiv(self, client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
+        safe_query = self._arxiv_query(query)
+        if not safe_query:
+            return []
+        params = {
+            "search_query": f'all:"{safe_query}"',
+            "start": 0,
+            "max_results": 3,
+            "sortBy": "relevance",
+            "sortOrder": "descending",
+        }
+        response = await self._get(client, "https://export.arxiv.org/api/query", params)
+        root = ET.fromstring(response.text)
+        papers: list[dict[str, Any]] = []
+        for entry in root.findall("a:entry", ATOM_NS):
+            title = clean_text(entry.findtext("a:title", default="", namespaces=ATOM_NS))
+            if not title:
+                continue
+            summary = clean_text(entry.findtext("a:summary", default="", namespaces=ATOM_NS))
+            id_url = clean_text(entry.findtext("a:id", default="", namespaces=ATOM_NS))
+            arxiv_id = normalize_arxiv_id(id_url)
+            doi = normalize_doi(entry.findtext("arxiv:doi", default="", namespaces=ATOM_NS))
+            authors = [
+                clean_text(author.findtext("a:name", default="", namespaces=ATOM_NS))
+                for author in entry.findall("a:author", ATOM_NS)
+            ]
+            authors = [author for author in authors if author][:20]
+            published = clean_text(entry.findtext("a:published", default="", namespaces=ATOM_NS))
+            year = int(published[:4]) if len(published) >= 4 and published[:4].isdigit() else 0
+            journal_ref = clean_text(entry.findtext("arxiv:journal_ref", default="", namespaces=ATOM_NS))
+            pdf_url = None
+            for link in entry.findall("a:link", ATOM_NS):
+                title_attr = link.attrib.get("title", "")
+                if title_attr == "pdf":
+                    pdf_url = link.attrib.get("href")
+                    break
+            papers.append(
+                {
+                    "paper_id": f"doi:{doi}" if doi else f"arxiv:{arxiv_id or ''}",
+                    "title": title,
+                    "abstract": summary[:5000],
+                    "year": year,
+                    "venue": journal_ref or "arXiv",
+                    "authors": authors,
+                    "doi": doi,
+                    "arxiv_id": arxiv_id,
+                    "source": "arxiv",
+                    "source_id": arxiv_id,
+                    "sources": ["arxiv"],
+                    "url": id_url,
+                    "pdf_url": pdf_url,
+                    "fetched_at": now_iso(),
+                    "evidence_level": "abstract",
+                }
+            )
+        return papers
+
+    async def _crossref(self, client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"query": query, "rows": 3}
+        if self.settings.crossref_mailto:
+            params["mailto"] = self.settings.crossref_mailto
+        response = await self._get(client, "https://api.crossref.org/works", params)
+        body = response.json()
+        message = body.get("message") or {}
+        papers: list[dict[str, Any]] = []
+        for item in message.get("items", []):
+            if not isinstance(item, dict):
+                continue
+            titles = item.get("title") or []
+            title = clean_text(titles[0] if titles else "")
+            if not title:
+                continue
+            doi = normalize_doi(item.get("DOI"))
+            authors: list[str] = []
+            for author in item.get("author") or []:
+                if not isinstance(author, dict):
+                    continue
+                name = " ".join(
+                    part for part in (author.get("given"), author.get("family")) if part
+                ).strip()
+                if name:
+                    authors.append(clean_text(name))
+            issued = item.get("issued") or {}
+            date_parts = issued.get("date-parts") or []
+            year = 0
+            if date_parts and isinstance(date_parts[0], list) and date_parts[0]:
+                try:
+                    year = int(date_parts[0][0])
+                except (TypeError, ValueError):
+                    year = 0
+            container = item.get("container-title") or []
+            venue = clean_text(container[0] if container else "")
+            abstract = clean_text(item.get("abstract"))
+            papers.append(
+                {
+                    "paper_id": f"doi:{doi}" if doi else "",
+                    "title": title,
+                    "abstract": abstract[:5000],
+                    "year": year,
+                    "venue": venue,
+                    "authors": authors[:20],
+                    "doi": doi,
+                    "arxiv_id": None,
+                    "source": "crossref",
+                    "source_id": doi,
+                    "sources": ["crossref"],
+                    "url": clean_text(item.get("URL")) or (f"https://doi.org/{doi}" if doi else ""),
+                    "pdf_url": None,
+                    "fetched_at": now_iso(),
+                    "evidence_level": "abstract",
+                }
+            )
+        return papers

@@ -1,0 +1,72 @@
+# secrets
+.env
+.env.*
+!.env.example
+siliconflow-api-key-*.txt
+siliconflow-api-key-1797516237272.txt
+*.pem
+*.key
+*.p12
+*.jks
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# local conda / reports / scratch
+.conda/
+reports/
+logs/
+scripts/
+agent/.data/
+*.log
+*.local
+*.bak
+*.orig
+*.rej
+*.tmp
+*.swp
+*.swo
+
+# local runtime data / generated binaries
+.cache/
+.ruff_cache/
+.mypy_cache/
+.pnpm-store/
+.tools/
+.tmp/
+.coverage
+htmlcov/
+*.db
+*.sqlite
+*.sqlite3
+*.hprof
+*.class
+*.jar
+*.war
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.pid
+*.whl
+!agent/parser/wheels/*.whl
+
+# node / java
+node_modules/
+dist/
+dist-ssr/
+target/
+.vite/
+*.tsbuildinfo
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db

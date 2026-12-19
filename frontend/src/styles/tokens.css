@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light;
+
+  /* 字体：仅使用系统字体栈，不加载外部字体 / CDN */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial,
+    sans-serif;
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, "SimSun",
+    Georgia, "Times New Roman", serif;
+  --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+
+  /* 纸张 / 墨色 / 青绿主色 */
+  --bg: #f3eee4;
+  --bg-deep: #e9e1d2;
+  --surface: #fffdf8;
+  --surface-raised: #ffffff;
+  --surface-soft: #f9f5ec;
+  --surface-tint: #eef5f2;
+  --ink: #172a2e;
+  --ink-soft: #304247;
+  --muted: #666d66;
+  --muted-soft: #8a8f86;
+  --line: #e5dccd;
+  --line-strong: #d1c5b2;
+  --line-soft: #efe8dc;
+
+  --teal-950: #082a29;
+  --teal-900: #0b3735;
+  --teal-800: #0d4b47;
+  --teal-700: #0f625c;
+  --teal-600: #0f766e;
+  --teal-500: #188c82;
+  --teal-400: #42a99d;
+  --teal-300: #7ac8bd;
+  --teal-100: #dff0eb;
+  --teal-50: #eef7f4;
+  --gold-600: #ad773b;
+  --gold-500: #c08a49;
+  --gold-300: #e3bf8d;
+  --gold-200: #efd9b8;
+  --gold-50: #fbf3e7;
+  --danger-600: #b0453a;
+  --danger-500: #c25347;
+  --danger-50: #fbece8;
+  --success-600: #2e7b5a;
+  --success-50: #e8f4ee;
+  --warning-600: #a56d2e;
+  --warning-50: #fbf1e2;
+  --info-600: #49666b;
+
+  --shadow-xs: 0 1px 2px rgba(15, 35, 38, 0.05);
+  --shadow-sm: 0 1px 2px rgba(15, 35, 38, 0.04), 0 12px 28px -22px rgba(15, 35, 38, 0.35);
+  --shadow-md: 0 2px 4px rgba(15, 35, 38, 0.03), 0 26px 54px -34px rgba(15, 35, 38, 0.42);
+  --shadow-lg: 0 32px 80px -40px rgba(8, 42, 41, 0.55);
+
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-xl: 30px;
+  --sidebar-width: 272px;
+  --content-max: 1240px;
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --focus-ring: 0 0 0 3px rgba(15, 118, 110, 0.28);
+}

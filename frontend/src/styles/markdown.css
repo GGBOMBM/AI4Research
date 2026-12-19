@@ -1,0 +1,246 @@
+/* 文献综述正文：以衬线体呈现学术阅读感，表格与代码块可横向滚动。 */
+
+.markdown-report {
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 16px;
+  line-height: 1.95;
+  overflow-wrap: anywhere;
+}
+
+.markdown-report > :first-child {
+  margin-top: 0;
+}
+
+.markdown-report > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-report h1,
+.markdown-report h2,
+.markdown-report h3,
+.markdown-report h4,
+.markdown-report h5,
+.markdown-report h6 {
+  margin: 1.75em 0 0.65em;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-weight: 700;
+  line-height: 1.42;
+  letter-spacing: -0.012em;
+}
+
+.markdown-report h1 {
+  padding-bottom: 0.35em;
+  border-bottom: 1px solid var(--line);
+  font-size: 1.7em;
+}
+
+.markdown-report h2 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 1.34em;
+}
+
+.markdown-report h3 {
+  font-size: 1.14em;
+}
+
+.markdown-report h4 {
+  font-family: var(--font-sans);
+  font-size: 1.02em;
+}
+
+.markdown-report h5,
+.markdown-report h6 {
+  font-family: var(--font-sans);
+  font-size: 0.94em;
+  color: var(--ink-soft);
+}
+
+.markdown-report p {
+  margin: 0 0 1.05em;
+}
+
+.markdown-report a {
+  color: var(--teal-700);
+  text-decoration: underline;
+  text-decoration-color: rgba(15, 118, 110, 0.35);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition: color 0.18s ease, text-decoration-color 0.18s ease;
+}
+
+.markdown-report a:hover {
+  color: var(--teal-900);
+  text-decoration-color: currentColor;
+}
+
+.markdown-report strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.markdown-report em {
+  font-style: italic;
+}
+
+.markdown-report del {
+  color: var(--muted);
+}
+
+.markdown-report ul,
+.markdown-report ol {
+  margin: 0 0 1.05em;
+  padding-left: 1.55em;
+}
+
+.markdown-report ul {
+  list-style: disc;
+}
+
+.markdown-report ol {
+  list-style: decimal;
+}
+
+.markdown-report li {
+  margin: 0.32em 0;
+  padding-left: 0.15em;
+}
+
+.markdown-report li::marker {
+  color: var(--teal-500);
+  font-family: var(--font-sans);
+  font-weight: 600;
+}
+
+.markdown-report li > p {
+  margin-bottom: 0.45em;
+}
+
+.markdown-report li > ul,
+.markdown-report li > ol {
+  margin-top: 0.35em;
+  margin-bottom: 0.45em;
+}
+
+.markdown-report blockquote {
+  margin: 1.2em 0;
+  padding: 2px 0 2px 18px;
+  border-left: 3px solid var(--teal-300);
+  color: var(--muted);
+}
+
+.markdown-report blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-report code {
+  padding: 0.12em 0.4em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f4eee3;
+  color: #24403e;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+}
+
+.markdown-report pre {
+  margin: 1.2em 0;
+  padding: 16px 18px;
+  overflow-x: auto;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 14px;
+  background: #10282b;
+  color: #e9f2ef;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.7;
+  tab-size: 2;
+}
+
+.markdown-report pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  white-space: pre;
+}
+
+.markdown-report hr {
+  margin: 2em 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.markdown-report img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.2em auto;
+  border-radius: 12px;
+}
+
+.markdown-report .table-scroll {
+  margin: 1.2em 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fffefb;
+  -webkit-overflow-scrolling: touch;
+}
+
+.markdown-report .table-scroll:focus-visible {
+  outline: 2px solid var(--teal-500);
+  outline-offset: 2px;
+}
+
+.markdown-report table {
+  width: 100%;
+  min-width: 460px;
+  border-collapse: collapse;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.markdown-report thead {
+  background: #f7f2e9;
+}
+
+.markdown-report th {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-weight: 700;
+  text-align: left;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.markdown-report td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown-report tbody tr:nth-child(even) {
+  background: #fbf8f1;
+}
+
+.markdown-report tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.markdown-report sup {
+  font-family: var(--font-sans);
+  font-size: 0.72em;
+  line-height: 0;
+}
+
+.markdown-report :target {
+  scroll-margin-top: 20px;
+}

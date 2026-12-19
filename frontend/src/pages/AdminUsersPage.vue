@@ -3,7 +3,12 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Refresh, Search, UserFilled, WarningFilled } from '@element-plus/icons-vue'
 import EmptyState from '@/components/EmptyState.vue'
-import { listAdminUsers, resetAdminUserPassword, updateAdminUser } from '@/api/admin'
+import {
+  listAdminUsers,
+  resetAdminUserPassword,
+  resetAdminUserQuota,
+  updateAdminUser,
+} from '@/api/admin'
 import { useAuthStore } from '@/stores/auth'
 import type { AdminUser, Quota, UserRole } from '@/types'
 import { formatDateTime } from '@/utils/datetime'
@@ -145,16 +150,28 @@ function quotaUsedOf(user: AdminUser): number {
   return Math.max(0, Math.min(quotaLimitOf(user), Math.floor(raw)))
 }
 
-function quotaPercentOf(user: AdminUser): number {
-  return Math.round((quotaUsedOf(user) / quotaLimitOf(user)) * 100)
+function quotaRemainingOf(user: AdminUser): number {
+  const raw = quotaOf(user)?.remaining
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.min(quotaLimitOf(user), Math.floor(raw)))
+  }
+  return Math.max(0, quotaLimitOf(user) - quotaUsedOf(user))
+}
+
+function quotaRemainingPercentOf(user: AdminUser): number {
+  return Math.round((quotaRemainingOf(user) / quotaLimitOf(user)) * 100)
 }
 
 function quotaAriaLabel(user: AdminUser): string {
-  return `今日已用 ${quotaUsedOf(user)} 次，共 ${quotaLimitOf(user)} 次`
+  return `今日剩余 ${quotaRemainingOf(user)} 次，共 ${quotaLimitOf(user)} 次`
 }
 
 function isUpdatingEnabled(user: AdminUser): boolean {
   return updatingKey.value === `enabled:${user.id}`
+}
+
+function isResettingQuota(user: AdminUser): boolean {
+  return updatingKey.value === `quota:${user.id}`
 }
 
 async function fetchUsers(options: { clear?: boolean } = {}): Promise<void> {
@@ -294,6 +311,38 @@ async function handleResetPasswordSubmit(): Promise<void> {
   }
 }
 
+async function handleResetQuota(user: AdminUser): Promise<void> {
+  if (updatingAny.value) return
+  const name = displayNameOf(user)
+  try {
+    await ElMessageBox.confirm(
+      `确定要重置用户“${name}（@${user.username}）”的今日额度吗？当前剩余 ${quotaRemainingOf(user)} / ${quotaLimitOf(user)} 次，重置后恢复为 ${quotaLimitOf(user)} 次；历史研究记录和其他日期的额度不受影响。`,
+      '重置每日额度',
+      {
+        confirmButtonText: '确认重置',
+        cancelButtonText: '取消',
+        type: 'warning',
+        closeOnClickModal: false,
+      },
+    )
+  } catch {
+    return
+  }
+
+  updatingKey.value = `quota:${user.id}`
+  try {
+    const updated = await resetAdminUserQuota(user.id)
+    mergeUser(updated)
+    ElMessage.success(`已重置用户“${name}”的今日额度，当前剩余 ${quotaLimitOf(user)} 次。`)
+  } catch (error) {
+    if (!isUnauthorizedError(error)) {
+      ElMessage.error(getErrorMessage(error, '重置每日额度失败，请稍后重试。'))
+    }
+  } finally {
+    updatingKey.value = null
+  }
+}
+
 async function handleToggleEnabled(user: AdminUser): Promise<boolean> {
   if (isSelf(user)) {
     ElMessage.warning('不能停用当前登录的账号。')
@@ -409,7 +458,7 @@ onMounted(() => {
       </p>
       <h1>用户管理</h1>
       <p class="page-lede">
-        检索用户、调整角色与启用状态、查看邮箱验证状态并重置用户密码，同时查看今日研究额度使用情况。停用账号后该用户将无法登录，但历史研究记录会保留；管理员自己的密码请在账号设置中修改。
+        检索用户、调整角色与启用状态、查看邮箱验证状态与今日剩余额度、重置用户密码，并可重置任意用户当天的研究额度。停用账号后该用户将无法登录，但历史研究记录会保留；管理员自己的密码请在账号设置中修改。
       </p>
     </header>
 
@@ -619,11 +668,11 @@ onMounted(() => {
                 </template>
               </el-table-column>
 
-              <el-table-column label="今日额度" width="112">
+              <el-table-column label="今日剩余额度" width="150">
                 <template #default="{ row }">
                   <div v-if="quotaOf(row)" class="quota-cell">
                     <div class="quota-cell-top">
-                      <strong>{{ quotaUsedOf(row) }}</strong>
+                      <strong>{{ quotaRemainingOf(row) }}</strong>
                       <span>/ {{ quotaLimitOf(row) }} 次</span>
                     </div>
                     <div
@@ -631,8 +680,18 @@ onMounted(() => {
                       role="img"
                       :aria-label="quotaAriaLabel(row)"
                     >
-                      <span :style="{ width: `${quotaPercentOf(row)}%` }"></span>
+                      <span :style="{ width: `${quotaRemainingPercentOf(row)}%` }"></span>
                     </div>
+                    <el-button
+                      link
+                      size="small"
+                      type="primary"
+                      :loading="isResettingQuota(row)"
+                      :disabled="updatingAny"
+                      @click="handleResetQuota(row)"
+                    >
+                      重置额度
+                    </el-button>
                   </div>
                   <span v-else class="muted-dash">—</span>
                 </template>
@@ -696,10 +755,10 @@ onMounted(() => {
                   </dd>
                 </div>
                 <div>
-                  <dt>今日额度</dt>
+                  <dt>今日剩余额度</dt>
                   <dd>
                     <template v-if="quotaOf(row)">
-                      已用 {{ quotaUsedOf(row) }} / {{ quotaLimitOf(row) }} 次
+                      {{ quotaRemainingOf(row) }} / {{ quotaLimitOf(row) }} 次
                     </template>
                     <template v-else>—</template>
                   </dd>
@@ -754,6 +813,18 @@ onMounted(() => {
                       />
                     </el-select>
                   </div>
+                </div>
+
+                <div class="card-control">
+                  <span class="control-label">额度操作</span>
+                  <el-button
+                    size="small"
+                    :loading="isResettingQuota(row)"
+                    :disabled="updatingAny"
+                    @click="handleResetQuota(row)"
+                  >
+                    重置今日额度
+                  </el-button>
                 </div>
 
                 <div class="card-control">
@@ -1255,7 +1326,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-width: 88px;
+  max-width: 120px;
 }
 
 .quota-cell-top {

@@ -6,6 +6,8 @@ import com.ai4research.auth.LoginRateLimiter;
 import com.ai4research.common.ApiException;
 import com.ai4research.common.PageResponse;
 import com.ai4research.quota.DailyQuotaService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -18,6 +20,8 @@ import java.util.List;
 
 @Service
 public class AdminUserService {
+
+    private static final Logger log = LoggerFactory.getLogger(AdminUserService.class);
 
     private final UserRepository userRepository;
     private final DailyQuotaService quotaService;
@@ -98,6 +102,15 @@ public class AdminUserService {
         userRepository.saveAndFlush(target);
         accountTokenService.invalidate(targetId, AccountTokenPurpose.PASSWORD_RESET);
         loginRateLimiter.reset(target.getUsername());
+        return toView(target);
+    }
+
+    @Transactional
+    public AdminDtos.AdminUserView resetQuota(Long actorId, Long targetId) {
+        User target = userRepository.findById(targetId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "用户不存在"));
+        quotaService.resetToday(targetId);
+        log.info("Admin {} reset daily quota for user {}", actorId, targetId);
         return toView(target);
     }
 

@@ -31,6 +31,7 @@ AI4Research 是一个面向科研文献的 AI 研究助手：用户输入研究�
 - [x] 参考文献数量：全局默认 `AGENT_MAX_PAPERS=6`；新建任务可输入 2–200，仅影响当前任务，不填则使用默认值
 - [x] 导出缓存（MinIO）与可配置 DOCX / PDF 模板
 - [x] 邮箱验证、找回密码、管理员直接重置密码
+- [x] 管理员每日额度重置：可在用户管理中重置任意用户当天的已用次数，历史记录和其他日期不受影响
 - [x] 共享 Checkpoint / 多 Agent 实例：Postgres Checkpointer + Redis 运行快照 + Postgres advisory lock，跨实例故障转移已联调
 - [x] Java 多 Agent 路由：`AGENT_BASE_URLS` 轮询/故障转移；启动、恢复、重试、取消与事件流连接失败自动切换；非 owner 返回 409 后继续尝试
 - [x] 解析容器隔离：GROBID 独立容器；可选 per-task pypdf / OCR 解析沙箱（无网络、只读、按用户/任务打标）
@@ -148,7 +149,7 @@ pnpm dev
 - 注册：登录页的「注册」标签，默认开放；`.env` 中设置 `APP_REGISTRATION_ENABLED=false` 可关闭。
 - 管理员：用户名 `admin`，初始密码见 `.env` 的 `APP_ADMIN_PASSWORD`。
 - 登录后可从左侧进入「账号设置」，修改显示名称、邮箱和密码；修改密码会吊销旧 Token 并返回新 Token。
-- 管理员进入「用户管理」可搜索用户、查看今日额度、停用 / 启用账号以及调整角色。管理员不能停用自己或修改自己的角色。
+- 管理员进入「用户管理」可搜索用户、查看今日剩余额度并重置任意用户当天的额度、停用 / 启用账号、调整角色与重置密码。管理员不能停用自己或修改自己的角色。
 
 > 管理员密码只保存在 `.env` 中，不会出现在前端或日志里。登录后请先在「账号设置」中修改默认密码；仅修改 `.env` 不会更新已存在管理员的密码。
 
@@ -177,7 +178,7 @@ pnpm dev
 - 找回密码：`forgot-password` 仅对已存在邮箱发送 30 分钟一次性重置链接，接口返回统一提示以避免枚举账号；重置成功会轮换 `token_version` 吊销旧会话。
 - 管理员重置：管理员可在用户管理中直接设置新密码（不影响邮箱验证状态），也可配置 SMTP 让用户自行验证 / 重置；管理员不能重置自己的密码。
 - 邮箱验证强制模式：`APP_EMAIL_VERIFICATION_REQUIRED=true` 时普通用户未验证邮箱不能登录，注册接口返回 `token: null` 与 `email_verification_pending: true`，前端等待用户完成验证；默认关闭。
-- 管理员用户管理：搜索、分页、角色调整（`USER` / `ADMIN`）、启用 / 停用、今日额度查看。
+- 管理员用户管理：搜索、分页、角色调整（`USER` / `ADMIN`）、启用 / 停用、今日剩余额度查看与重置。
 - 安全约束：管理员不能停用自己；不能修改自己的角色；停用账号、修改角色或改密码都会递增 `token_version`，旧 Token 立即失效。
 - 自助账号设置：更新显示名称 / 邮箱、修改密码（旧密码校验；改密后原会话失效，当前会话自动换新 Token）；邮箱变更会重新进入待验证状态。
 - 管理员初始账号：由启动时的 `.env` 配置创建；已存在时不会覆盖。
@@ -194,7 +195,7 @@ pnpm dev
 
 ### 每日配额
 
-- 每个用户每天最多创建 3 个研究任务（`APP_QUOTA_DAILY_LIMIT`，默认 3），时区为 `Asia/Shanghai`，次日 00:00 重置。
+- 每个用户每天最多创建 3 个研究任务（`APP_QUOTA_DAILY_LIMIT`，默认 3），时区为 `Asia/Shanghai`，次日 00:00 重置。管理员可重置任意用户当天的额度：只把当天的 `used_count` 置 0，不改变历史日期或全局上限。
 - 配额在「创建任务」的同一数据库事务中原子扣减：`daily_quota` 表先 `INSERT IGNORE`，再 `SELECT ... FOR UPDATE`，最后 `used_count + 1`。并发创建也不会超发。
 - 幂等键重试不会重复扣配额；创建任务后即便任务失败，当前实现也不退回配额。
 - 任务创建成功后返回最新额度；超限返回 HTTP 429 `QUOTA_EXCEEDED`。
@@ -238,7 +239,7 @@ query_expand → search → dedupe_rank → fetch_fulltext → extract_notes →
 | `/tasks/new` | 新建研究：问题、关键词、可选参考文献数量、额度提示、幂等提交 |
 | `/tasks/:id` | 进度环、节点时间线、实时动态、可编辑大纲确认、取消任务、失败重试、综述正文、来源与证据等级、模型用量面板、Markdown / DOCX / PDF 下载 |
 | `/account` | 账号设置：资料与密码、邮箱验证状态与重发 |
-| `/admin/users` | 管理员用户管理（仅 ADMIN）；支持邮箱验证状态查看与直接重置密码 |
+| `/admin/users` | 管理员用户管理（仅 ADMIN）；支持邮箱验证状态查看、今日剩余额度展示与重置、直接重置密码 |
 | `/403`、404 | 无权限 / 页面不存在 |
 
 ## API 摘要
@@ -280,6 +281,7 @@ query_expand → search → dedupe_rank → fetch_fulltext → extract_notes →
 | GET | `/api/admin/users` | 搜索 / 分页用户并附带今日额度与邮箱验证状态 |
 | PATCH | `/api/admin/users/{id}` | 停用 / 启用或调整角色 |
 | POST | `/api/admin/users/{id}/reset-password` | 管理员直接设置目标用户的新密码；不能重置自己 |
+| POST | `/api/admin/users/{id}/reset-quota` | 管理员重置目标用户当天已用额度；历史日期不变 |
 
 JSON 字段统一使用 `snake_case`（Spring Jackson 配置）。错误响应格式为 `{code, message, details?}`。
 
@@ -369,13 +371,14 @@ RERANK_MODEL=BAAI/bge-reranker-v2-m3
 - Redis 队列与多实例 SSE：直接向 Stream 入队后 worker 消费并确认；两个后端实例（8080 / 8081）共享 Redis 时，8080 上取消的任务事件在 8081 的 SSE 连接收到并关闭流。
 - 恢复专项：真实任务经过 Redis 队列、大纲确认进入 WRITING 后终止 Agent，重启 Agent 后自动从 Checkpoint 恢复并完成；Java 重连后任务状态变为 COMPLETED。另用合成运行验证了 Java 恢复扫描可重新挂接 Agent run，并验证 LangGraph `ainvoke(None)` 从 Checkpoint 续跑与节点自动重试的单测。
 - 失败任务手动重试：真实任务在 Java 判定 `Agent 服务事件流中断` 后进入 FAILED，Agent run 仍保持 RUNNING；重启 Agent 后通过 `POST /api/tasks/{id}/retry` 重新挂接，任务经 RETRYING 最终 COMPLETED。SSE 从 Last-Event-ID 0 重放时只收到 `run.retried`，不重放旧 `run.failed`；前端失败页“从失败处重试”按钮、确认弹窗、恢复后的综述展示均通过浏览器 E2E。Agent 端同时覆盖“FAILED run 从 Checkpoint 续跑”和“缺失 Checkpoint 拒绝重试”单测。
-- GROBID 结构化解析：本地 `grobid/grobid:0.9.1-crf` 容器在 8070 启动，样例 arXiv PDF 抽取 28,304 字符，分离出 Abstract / Introduction / Background / Results / Conclusion 章节；`PdfTextService.fetch_text` 完整路径确认优先使用 GROBID。Agent 单测 26 项（含 TEI 解析、mock HTTP、解析沙箱参数、OCR 参数、帧协议、集群取消归属与单任务参考文献数量）、Java 单测 15 项（含多 Agent 启动/重试/取消/事件流故障转移、重试事件状态变更与参考文献数量校验）通过；前端 `pnpm typecheck` / `pnpm build` 通过。
+- GROBID 结构化解析：本地 `grobid/grobid:0.9.1-crf` 容器在 8070 启动，样例 arXiv PDF 抽取 28,304 字符，分离出 Abstract / Introduction / Background / Results / Conclusion 章节；`PdfTextService.fetch_text` 完整路径确认优先使用 GROBID。Agent 单测 26 项（含 TEI 解析、mock HTTP、解析沙箱参数、OCR 参数、帧协议、集群取消归属与单任务参考文献数量）、Java 单测 17 项（含多 Agent 启动/重试/取消/事件流故障转移、重试事件状态变更、参考文献数量校验与管理员额度重置）通过；前端 `pnpm typecheck` / `pnpm build` 通过。
 - 解析沙箱：`ai4research-pdf-parser:local` 镜像构建成功（184 MB，含 Poppler/Tesseract 英文数据），3 页样例 PDF 通过无网络/只读/非 root 容器解析出 8,930 字符；验证命令包含 `--network none`、`--read-only`、`--cap-drop ALL`、内存/PID 限制及 `ai4r.user_id` / `ai4r.task_id` 标签。图像型扫描 PDF 在容器内通过 Tesseract OCR 提取出 642 字符，完整 `PdfTextService.fetch_text` 路径返回 642 字符。Windows Docker Desktop 下单次容器启动波动较大（几十秒），因此默认关闭，GROBID 仍为主要的结构化解析路径。
 - 长期 per-user 解析容器池：同一用户连续两次解析耗时 2.19s 与 0.13s，容器复用后第二次解析不再承担启动开销；同一容器随后完成 OCR（1.73s，642 字符），测试结束容器被回收。单元测试覆盖帧协议在错误响应后继续处理下一请求。
 - 共享 Checkpoint / 多实例 Agent 恢复：两个使用不同本地数据目录的 Agent 实例共享 Postgres Checkpointer 与 Redis 运行快照；A 创建 run 并进入 WRITING 后被终止，B 通过周期恢复扫描在等待 advisory lock 释放后从同一 `thread_id` 续跑并完成，Postgres 中该 run 有 13 条 Checkpoint 记录。B 在 A 运行前能读取到 AWAITING_CONFIRM 状态，证明运行快照不是本地文件共享。Windows 下通过 `run_agent.py` 的 SelectorEventLoop 启动器通过。
 - Java 多 Agent 联调：测试后端配置 `AGENT_BASE_URLS` 指向两个集群 Agent。Task 启动落在 A、事件流连接 B；终止 B 后 Java 自动切换到 A 的事件流；重启 B 后终止持有 run 的 A，Java 事件流切回 B，B 通过周期恢复扫描从共享 Postgres Checkpoint 续跑，最终任务 COMPLETED，综述 40,464 字符。验证了 Java 启动/事件流故障转移、跨实例事件读取与 Agent 恢复的完整组合。测试后端与临时 Agent 已停止，测试用户/任务/产物已清理，生产 `8080` 恢复为单 Agent 默认配置。
 - Java 多 Agent cancel/retry 联调：同一双 Agent 测试后端在 WRITING 阶段调用任务取消，Java 成功路由到持有 run 的 Agent，任务进入 CANCELLED；另建任务后停止两个有效 Agent，并以不可用 LLM 地址启动故障 Agent，任务真实进入 FAILED（错误为模型服务暂时不可用），随后重启两个有效 Agent 调用 `POST /api/tasks/{id}/retry`，任务从共享 Checkpoint 恢复并 COMPLETED，综述 41,508 字符。验证了多 Agent cancel 归属、真实失败后的 retry 与共享 Checkpoint 续跑。
 - 单任务参考文献数量：`reference_count=1` 被后端以 400 `INVALID_REFERENCE_COUNT` 拒绝且不消耗额度；`reference_count=4` 的任务在 Checkpoint 中选出 4 篇 `ranked_papers`（index 1–4）；该任务写作阶段曾遇到上游 LLM 503，重试后完成，最终综述 26,557 字符且包含 4 条参考文献；未设置时回退全局 `AGENT_MAX_PAPERS=6`。
+- 管理员重置每日额度：测试用户的今日额度先置为已用 2/3，普通用户调用管理员重置接口返回 403；管理员调用 `POST /api/admin/users/{id}/reset-quota` 返回 `used=0, remaining=3`，用户侧 `/quota` 同步为 0；不存在的用户返回 404。验证后测试用户与额度记录已清理。
 - 模型用量：任务完成后 `model_usage` 表自动写入 6 条记录（Chat / Embedding / Rerank），`GET /api/tasks/{id}/usage` 返回 31,125 tokens 与 200,000 限额；任务详情页用量面板显示总计、输入/输出、预算条（16%）和逐节点明细，浏览器测试无控制台错误。
 - 全文增强：对 arXiv PDF 抽取文本并识别章节（测试任务出现 `fulltext:methodology`）；OCR 用本机 Tesseract 5.5.2 + Poppler 对扫描 PDF 完成抽取，证据章节与全文文本均正确。
 - 账号安全：使用本地 SMTP 测试服务完成“注册验证邮件 → 验证邮箱 → 忘记密码邮件 → 重置密码 → 旧 Token 失效”；管理员直接重置密码后用户可用新密码登录。邮箱令牌一次性校验通过。

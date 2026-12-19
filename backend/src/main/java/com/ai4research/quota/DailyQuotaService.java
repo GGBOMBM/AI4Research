@@ -53,6 +53,22 @@ public class DailyQuotaService {
         return true;
     }
 
+    /**
+     * Resets only the current local day's usage for one user. Past days and
+     * the configured daily limit are untouched.
+     */
+    @Transactional
+    public void resetToday(long userId) {
+        LocalDate today = LocalDate.now(zone);
+        Date quotaDate = Date.valueOf(today);
+        jdbcTemplate.update(
+                "INSERT IGNORE INTO daily_quota (user_id, quota_date, used_count) VALUES (?, ?, 0)",
+                userId, quotaDate);
+        jdbcTemplate.update(
+                "UPDATE daily_quota SET used_count = 0 WHERE user_id = ? AND quota_date = ?",
+                userId, quotaDate);
+    }
+
     public QuotaResponse snapshot(long userId) {
         LocalDate today = LocalDate.now(zone);
         Integer used = jdbcTemplate.query(

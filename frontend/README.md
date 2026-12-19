@@ -55,7 +55,7 @@ src/
 | `/tasks/new` | 新建研究：研究问题、关键词、可选参考文献数量、额度提示、幂等键提交、429 处理 |
 | `/tasks/:id` | 任务详情：进度、SSE 时间线、实时动态、人工确认 / 编辑大纲、取消任务、综述正文与 Markdown / DOCX / PDF 导出、来源与核验卡片、模型用量 |
 | `/account` | 账号设置：只读账号信息、更新显示名称 / 邮箱、邮箱验证状态与重发邮件、修改密码并自动维持当前登录会话 |
-| `/admin/users` | 管理员用户管理：搜索、分页、启用状态、角色调整、邮箱验证状态、重置用户密码、确认与错误处理 |
+| `/admin/users` | 管理员用户管理：搜索、分页、启用状态、角色调整、邮箱验证状态、今日剩余额度展示与重置、重置用户密码、确认与错误处理 |
 | `/403`、未匹配路径 | 无权限 / 页面不存在 |
 
 ## 关键行为
@@ -75,7 +75,7 @@ src/
 - **模型用量**：任务为 `COMPLETED`（含任务状态经由刷新 / SSE 推进到完成）时并行请求 `GET /tasks/{id}/usage`，不阻塞综述、来源或导出；非完成状态不请求。面板放在综述与来源之后，默认展开且可通过 `<details>` 折叠；失败只影响该面板并显示可重试的错误状态。加载成功但没有 `items` 时隐藏面板。内容显示总 token、prompt / completion、按节点统计（`query_expand` → 检索策略、`outline` → 大纲生成、`write` → 综述撰写等，未知节点回退原字符串；并展示可选的 kind 与 model），`token_limit > 0` 时显示预算进度条与剩余 token；`budget_exceeded` 为真或总用量超过上限时显示警告。`token_limit = 0`（`remaining_tokens = -1`）视为未设置预算上限，不显示进度条。任务切换或离开页面会重置用量状态，旧请求使用 generation / 请求序号隔离。
 - **新建任务**：提交期间禁用按钮并携带 `Idempotency-Key`（UUID）。输入变化会生成新键；网络结果未知（断网 / 超时）或服务端 5xx 时保留旧键用于安全重试，明确的 4xx 响应（参数错误 / 额度不足等）后才重置。
 - **额度**：登录响应、`/quota`、创建任务 201 响应与 429 都会刷新额度显示；429 时展示中文额度说明并禁用提交，支持手动刷新额度。
-- **用户管理**：管理员路由由前端守卫与后端 `@PreAuthorize` 双重保护；当前登录账号的启用开关与角色选择均被禁用，后端也拒绝 `CANNOT_DISABLE_SELF` / `CANNOT_CHANGE_OWN_ROLE`。列表 / 卡片展示邮箱状态（已验证 / 待验证 / 未绑定）。新增“重置密码”对话框，包含新密码与确认密码，客户端校验 8–72 位与两次一致；当前管理员自己的操作按钮禁用（引导到账号设置），成功后合并后端返回的 AdminUser、关闭对话框并提示，`CANNOT_RESET_SELF` / `PASSWORD_UNCHANGED` 均有中文提示。所有修改先确认、成功后合并后端返回的 AdminUser，失败则回滚角色选择并提示错误。
+- **用户管理**：管理员路由由前端守卫与后端 `@PreAuthorize` 双重保护；当前登录账号的启用开关与角色选择均被禁用，后端也拒绝 `CANNOT_DISABLE_SELF` / `CANNOT_CHANGE_OWN_ROLE`。列表 / 卡片展示邮箱状态（已验证 / 待验证 / 未绑定）。新增“重置密码”对话框，包含新密码与确认密码，客户端校验 8–72 位与两次一致；当前管理员自己的操作按钮禁用（引导到账号设置），成功后合并后端返回的 AdminUser、关闭对话框并提示，`CANNOT_RESET_SELF` / `PASSWORD_UNCHANGED` 均有中文提示。列表的“今日剩余额度”列与卡片提供“重置额度”操作，展示 `remaining / limit`，进度条按剩余比例计算；确认后调用 `POST /admin/users/{id}/reset-quota`，合并返回的 AdminUser 并刷新额度；允许重置包括当前管理员在内的任意用户，历史记录和其他日期不受影响。所有修改先确认、成功后合并后端返回的 AdminUser，失败则回滚角色选择并提示错误。
 - **账号设置**：所有登录用户可从侧边栏「账户 → 账号设置」或底部用户信息区进入 `/account`。资料表单调用 `PATCH /auth/profile`，成功后用响应的 `{user, quota}` 更新 auth store，并用服务端规范化结果回填表单（显示名称留空回退用户名、邮箱留空清除）。资料区展示当前邮箱的验证状态（未绑定 / 待验证 / 已验证）；邮箱存在且未验证时提供“重发验证邮件”，调用 `POST /auth/resend-verification` 并处理 `MAIL_UNAVAILABLE`。密码表单调用 `POST /auth/change-password`，成功后通过 store 原子写入新 `token / user / quota`，当前浏览器保持登录，旧 token 由后端吊销；`INVALID_CURRENT_PASSWORD` 与 `PASSWORD_UNCHANGED` 均有中文提示。页面不读取或展示 token。
 - **无障碍**：语义化标签、表单标签与错误提示、`:focus-visible` 焦点样式、跳转到主内容链接、`aria-current` / `aria-live` / `role="log"` / `progressbar`、移动端抽屉支持 Esc 与遮罩关闭、`prefers-reduced-motion` 降级。
 - **无外部资源**：全部使用系统字体栈与内联 SVG，不加载 Google Fonts 或 CDN。
@@ -85,7 +85,7 @@ src/
 - 所有 JSON 字段按契约使用 `snake_case`，对应后端 Jackson `SNAKE_CASE` 配置。
 - 注册：用户名 3–32 位、以字母/数字开头且只含字母数字 `. _ -`；密码 8–72 位；显示名称选填；邮箱在默认模式选填，要求邮箱验证模式下必填。这些限制与当前后端 `RegisterRequest` 校验一致，前端先做校验以提供即时中文提示。默认模式注册返回 token；要求邮箱验证的模式可能返回 `token: null`、`email_verification_pending: true`，缺少邮箱时返回 `EMAIL_REQUIRED`，邮箱占用返回 `EMAIL_TAKEN`。
 - 登录与用户视图：`AuthResponse` 的 `email_verification_pending` 表示邮箱尚未验证；`UserView` / `AdminUserView` 新增 `email_verified`（前端缺少该字段时按未验证展示）。要求验证的账号登录未验证时返回 `EMAIL_NOT_VERIFIED`；旧响应仍可正常展示。
-- 邮箱与密码恢复：`POST /auth/verify-email`（`{token}`）、`POST /auth/resend-verification`（`{email}`）、`POST /auth/forgot-password`（`{email}`）、`POST /auth/reset-password`（`{token, new_password}`，密码 8–72 位）；管理员重置密码为 `POST /admin/users/{id}/reset-password`（`{new_password}`，密码 8–72 位，返回 AdminUserView）。这些接口都是公开的（管理员重置除外）；`MAIL_UNAVAILABLE`、`INVALID_ACCOUNT_TOKEN`、`EMAIL_NOT_VERIFIED`、`EMAIL_REQUIRED`、`EMAIL_TAKEN`、`EMAIL_MISSING`、`CANNOT_RESET_SELF`、`PASSWORD_UNCHANGED` 均有中文错误映射。
+- 邮箱与密码恢复：`POST /auth/verify-email`（`{token}`）、`POST /auth/resend-verification`（`{email}`）、`POST /auth/forgot-password`（`{email}`）、`POST /auth/reset-password`（`{token, new_password}`，密码 8–72 位）；管理员重置密码为 `POST /admin/users/{id}/reset-password`（`{new_password}`，密码 8–72 位，返回 AdminUserView），管理员重置今日额度为 `POST /admin/users/{id}/reset-quota`（无请求体，返回 AdminUserView）。这些接口都是公开的（管理员重置除外）；`MAIL_UNAVAILABLE`、`INVALID_ACCOUNT_TOKEN`、`EMAIL_NOT_VERIFIED`、`EMAIL_REQUIRED`、`EMAIL_TAKEN`、`EMAIL_MISSING`、`CANNOT_RESET_SELF`、`PASSWORD_UNCHANGED` 均有中文错误映射。
 - 新建任务：研究问题 3–2000 字符；关键词最多 20 个、单个不超过 100 字符；参考文献数量使用输入框，可填 2–200 的整数，不填时不传 `options.reference_count`，由 Agent 使用全局默认值。值与后端校验一致。
 - 账号资料：显示名称与邮箱都可选填；清空后保存时提交空字符串而不是省略字段，由后端执行“显示名称回退为用户名 / 清空邮箱”的语义。密码修改会返回新的 `token / user / quota`，并立即使旧 token 失效。
 - 人工确认与取消：`POST /tasks/{id}/confirm` 接收 `{outline}`，`outline` 可为空字符串，最大 8000 字符；`POST /tasks/{id}/cancel` 不需要请求体。两者都返回当前 TaskView。前端处理 `TASK_NOT_AWAITING_CONFIRM`、`TASK_BUSY`、`AGENT_UNAVAILABLE`、`TASK_NOT_FOUND` 等错误码，并在确认 / 取消成功但 SSE 尚未更新时保持状态一致。

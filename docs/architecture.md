@@ -1,6 +1,6 @@
 # AI4Research 整体架构设计
 
-> 版本：v0.12（单任务参考文献数量 / 多实例 Agent）  
+> 版本：v0.13（管理员额度重置 / 单任务参考文献数量）  
 > 日期：2026-12-19  
 > 配套文件：[架构图 PNG](architecture.png)、[`.env.example`](../.env.example)、[项目 README](../README.md)。本地探测/生成脚本位于 `scripts/`，该目录已加入 `.gitignore`，不随仓库分发。
 
@@ -75,13 +75,13 @@ AI4Research 的目标：用户输入关键词或研究问题，系统自动完�
 
 - **身份源**：Spring Boot 是唯一身份源；Vue 只持有 JWT，Agent 只接受后端内部 Token；浏览器不直接连接 Agent。
 - **登录与会话**：BCrypt（强度 12）存储密码；JWT HS256，24 小时过期；`token_version` 支持停用账号、调整角色、修改密码后旧 Token 立即失效；登录失败按用户名在 Redis 中限流（15 分钟 5 次）。
-- **角色与用户管理**：`USER` / `ADMIN`；管理员可搜索、分页、停用 / 启用、调整角色；管理员不能停用自己或修改自己的角色；初始管理员由启动配置创建。
+- **角色与用户管理**：`USER` / `ADMIN`；管理员可搜索、分页、停用 / 启用、调整角色、重置密码与重置任意用户当天额度；管理员不能停用自己或修改自己的角色；初始管理员由启动配置创建。
 - **数据隔离（逻辑租户隔离 + 可选容器隔离）**：
   - MySQL：`project`、`research_task`、`task_run`、`task_event`、`task_artifact`、`daily_quota` 都有用户归属；业务查询同时按当前用户过滤。
   - API：任务详情、SSE、综述与产物读取都校验 `task.user_id == current_user.id`，越权返回 404；管理员也不读取用户任务正文。
   - MinIO：对象键固定为 `users/{user_id}/tasks/{task_id}/...`。
   - Milvus：`paper_chunks` 使用 `user_id` 作为 partition key；检索与删除同时过滤 `user_id` 与 `task_id`。
-- **每日配额**：`daily_quota(user_id, quota_date, used_count)`；每用户每天 `APP_QUOTA_DAILY_LIMIT`（默认 3）次任务创建，时区 `Asia/Shanghai`；任务创建时在事务内 `INSERT IGNORE`、`SELECT ... FOR UPDATE`、`used_count + 1` 原子扣减。幂等重试不重复扣配额；任务创建后失败当前不退回。超限返回 HTTP 429 `QUOTA_EXCEEDED`。
+- **每日配额**：`daily_quota(user_id, quota_date, used_count)`；每用户每天 `APP_QUOTA_DAILY_LIMIT`（默认 3）次任务创建，时区 `Asia/Shanghai`；任务创建时在事务内 `INSERT IGNORE`、`SELECT ... FOR UPDATE`、`used_count + 1` 原子扣减。幂等重试不重复扣配额；任务创建后失败当前不退回。超限返回 HTTP 429 `QUOTA_EXCEEDED`。管理员可通过 `POST /api/admin/users/{id}/reset-quota` 将目标用户当天 `used_count` 置 0；只处理当天行，历史日期和全局上限不变。
 - **账号安全（v0.7）**：邮箱验证、找回密码与管理员直接重置密码已实现；详见 2.5。仍然不包含团队 / 项目级权限、注册验证码、2FA 等。
 
 ### 2.4 人工确认、持久化与导出（v0.6 落地）
@@ -387,6 +387,7 @@ PENDING → PLANNING → SEARCHING → READING → OUTLINING
 | GET | `/api/tasks/{id}/usage` | 模型用量与 token 预算；旧任务可按需从结果回填 |
 | POST | `/api/auth/verify-email` / `resend-verification` / `forgot-password` / `reset-password` | 账号邮箱验证与密码重置（公开端点，限流由部署层补充） |
 | POST | `/api/admin/users/{id}/reset-password` | 管理员直接重置目标用户密码（不能重置自己） |
+| POST | `/api/admin/users/{id}/reset-quota` | 管理员重置目标用户当天已用额度；历史日期不变 |
 | GET | `/api/papers/{id}` | 论文详情、来源与证据片段（后续目标） |
 
 ### 7.3 SSE 事件示例
@@ -555,11 +556,12 @@ v0.9 新增配置：`AGENT_CHECKPOINT_BACKEND`（`sqlite` / `postgres`）、`AGE
 - **2026-12-18 v0.7 实测**：Redis Stream 任务队列消费确认；两个后端实例（8080 / 8081）共享 Redis，8080 上取消的任务事件被 8081 的 SSE 收到；真实任务在 WRITING 阶段终止 Agent 后，重启自动从 Checkpoint 恢复并完成，Java 重新连接；合成任务验证 Java 恢复扫描；LangGraph `ainvoke(None)` 与节点自动重试单测通过。`model_usage` 自动写入 6 条（Chat / Embedding / Rerank），用量 API 与页面显示 31,125 / 200,000 tokens；导出缓存 MISS → HIT；扫描 PDF 的 Tesseract OCR 抽取通过；SMTP 测试完成注册验证、忘记密码、重置密码与管理员直接重置；前端浏览器 smoke 覆盖账号安全页面与用量面板；Agent unittest 11 项通过。
 - **2026-12-19 v0.8 实测**：真实任务在 WRITING 阶段停止 Agent，Java 将任务判为 `FAILED` 后重启 Agent 并调用 `POST /api/tasks/{id}/retry`，Agent 重新挂接 RUNNING run，任务经 `RETRYING` 最终完成；浏览器失败页“从失败处重试”按钮、确认弹窗、SSE 重连与最终综述展示通过，浏览器无控制台错误。合成 `run.retried` 事件验证 `TaskSseService` 从 Last-Event-ID 0 重放时过滤旧 `run.failed`；FAILED run 的 Checkpoint 重试与缺失 Checkpoint 拒绝逻辑有 Agent 单测。GROBID 0.9.1-crf 容器实测：arXiv PDF 抽取 28,304 字符，识别 Abstract / Introduction / Background / Results / Conclusion 章节，完整 `fetch_text` 路径确认优先使用 GROBID；Agent unittest 16 项、Java unittest 7 项通过。
 - **2026-12-19 v0.9 实测**：两个使用不同本地数据目录的 Agent 实例共享 Postgres Checkpointer 与 Redis 运行快照；A 创建 run 到 AWAITING_CONFIRM 后 B 能读取同一状态，A 确认并进入 WRITING 后终止，B 在心跳扫描中等待 advisory lock 释放后自动从同一 `thread_id` 续跑至 COMPLETED，Postgres 中该 run 有 13 条 Checkpoint 记录。验证了 Windows SelectorEventLoop 启动器、无本地文件共享的运行快照、跨实例事件/状态读取与唯一执行者约束。共享测试 run 随后从 Redis / Postgres / MinIO / Milvus 清理。
-- **2026-12-19 v0.9 解析沙箱实测**：`ai4research-pdf-parser:local` 镜像构建成功；3 页样例 PDF 经无网络、只读、cap drop、内存/PID 限额、非 root UID 的容器解析出 8,930 字符；命令带 `ai4r.user_id` / `ai4r.task_id` 标签。单元测试覆盖容器参数与失败处理。当前 Windows Docker Desktop 下单次容器启动耗时有明显波动（数十秒），默认关闭；GROBID 仍是默认推荐的结构化解析路径。最终 Agent unittest 26 项、Java unittest 15 项通过。
+- **2026-12-19 v0.9 解析沙箱实测**：`ai4research-pdf-parser:local` 镜像构建成功；3 页样例 PDF 经无网络、只读、cap drop、内存/PID 限额、非 root UID 的容器解析出 8,930 字符；命令带 `ai4r.user_id` / `ai4r.task_id` 标签。单元测试覆盖容器参数与失败处理。当前 Windows Docker Desktop 下单次容器启动耗时有明显波动（数十秒），默认关闭；GROBID 仍是默认推荐的结构化解析路径。最终 Agent unittest 26 项、Java unittest 17 项通过。
 - **2026-12-19 v0.10 OCR 沙箱实测**：镜像加入 Poppler 与 Tesseract 英文数据（184 MB）；图像型扫描 PDF 在无网络/只读/非 root 容器中通过 OCR 提取 642 字符，完整 `PdfTextService.fetch_text` 路径返回 642 字符；单元测试覆盖 OCR 参数传递。当前 Windows Docker Desktop 下单次容器启动耗时有波动，默认关闭。
 - **2026-12-19 v0.11 per-user 容器池实测**：同一用户的连续两次解析使用同一容器，耗时 2.19s 与 0.13s，结果一致；同一容器随后完成图像型 PDF OCR（1.73s，642 字符），测试结束容器被回收。帧协议单元测试覆盖错误响应后继续处理下一请求。
 - **2026-12-19 v0.11 Java cancel/retry 实测**：双 Agent 测试后端在 WRITING 阶段取消任务，Java 成功路由到持有 run 的 Agent，任务变为 CANCELLED；另建任务后停止两个有效 Agent，以不可用 LLM 地址启动故障 Agent，任务真实进入 FAILED（模型服务暂时不可用），重启两个有效 Agent 后调用 retry，从共享 Checkpoint 恢复并 COMPLETED（综述 41,508 字符）。MinerU 因本机无安装、无镜像且无 GPU，仅完成可行性评估，未接入未验证路径。
 - **2026-12-19 v0.12 单任务参考文献数量实测**：`reference_count=1` 被 API 以 400 `INVALID_REFERENCE_COUNT` 拒绝且不消耗额度；`reference_count=4` 的任务在 Checkpoint 中选出 4 篇 `ranked_papers`（index 1–4）；该任务写作阶段曾遇到上游 LLM 503，重试后完成，最终综述 26,557 字符且包含 4 条参考文献；未设置时回退 `AGENT_MAX_PAPERS=6`。
+- **2026-12-19 v0.13 管理员额度重置实测**：测试用户今日额度置为已用 2/3，普通用户调用重置接口返回 403；管理员调用 `POST /api/admin/users/{id}/reset-quota` 后返回 `used=0, remaining=3`，用户侧 `/quota` 同步归零；不存在用户返回 404。测试用户与额度记录已清理。
 - **2026-12-19 v0.10 多 Agent Java 实测**：测试后端以 `AGENT_BASE_URLS` 指向 8001 / 8002 两个集群 Agent。任务启动落在 A、事件流连接 B；终止 B 后 Java 事件流自动切到 A；重启 B 后再终止持有 run 的 A，Java 事件流切回 B，B 通过周期恢复扫描从 Postgres Checkpoint 恢复，任务最终 COMPLETED（综述 40,464 字符）。Java 单测覆盖启动/重试/取消/事件流故障转移，Agent 单测覆盖非 owner 取消被拒绝。测试后端与临时 Agent 已停止并清理，生产 8080 恢复单 Agent 默认。 
 - **单元测试**：节点输入输出、工具 schema、去重、引用匹配、状态 reducer。
 - **端到端**：一个主题从创建任务到导出，全链路可在 UI 看到节点进度与证据链。
@@ -612,3 +614,4 @@ v0.9 新增配置：`AGENT_CHECKPOINT_BACKEND`（`sqlite` / `postgres`）、`AGE
 | v0.10 | 2026-12-19 | Java 支持多个 Agent 地址的轮询与启动/恢复/重试/取消/事件流故障转移；Agent 非 owner 取消返回 409 并持有租约校验；完成 Java + 双 Agent 的流故障转移与 owner 故障恢复联调；解析沙箱加入 Poppler/Tesseract OCR 与参数传递 |
 | v0.11 | 2026-12-19 | 新增可选 per-user 长期解析容器池与二进制帧协议、空闲回收和失败回退；容器复用/OCR 实测通过；完成 Java 多 Agent cancel/retry 真实任务联调；完成 MinerU 可行性评估 |
 | v0.12 | 2026-12-19 | 新增单任务参考文献数量输入（`options.reference_count`，2–200），未设置时回退 `AGENT_MAX_PAPERS`；后端校验、Agent 截断与前端新任务表单联动；目标较大时扩大检索候选预算 |
+| v0.13 | 2026-12-19 | 新增管理员重置任意用户当天额度的 API 与用户管理页面操作；列表按“今日剩余额度”展示 `remaining / limit`，仅重置当天 `used_count`，历史日期不变 |

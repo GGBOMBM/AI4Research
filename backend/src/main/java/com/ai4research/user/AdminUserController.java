@@ -50,4 +50,12 @@ public class AdminUserController {
             @Valid @RequestBody AdminDtos.ResetPasswordRequest request) {
         return adminUserService.resetPassword(principal.id(), id, request.newPassword());
     }
+
+    @PostMapping("/{id}/reset-quota")
+    @PreAuthorize("hasRole('ADMIN')")
+    public AdminDtos.AdminUserView resetQuota(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long id) {
+        return adminUserService.resetQuota(principal.id(), id);
+    }
 }

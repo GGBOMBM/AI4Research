@@ -50,3 +50,11 @@ export async function resetAdminUserPassword(
   )
   return data
 }
+
+/** 管理员重置目标用户当天的研究额度；历史记录与其他日期不受影响。 */
+export async function resetAdminUserQuota(id: EntityId): Promise<AdminUser> {
+  const { data } = await http.post<AdminUser>(
+    `/admin/users/${encodeURIComponent(String(id))}/reset-quota`,
+  )
+  return data
+}

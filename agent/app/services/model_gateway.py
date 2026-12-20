@@ -86,6 +86,67 @@ class ModelGateway:
                 max_tokens=max_tokens,
                 temperature=temperature,
             )
+        return await self._chat_non_stream(
+            messages,
+            base_url=self.settings.llm_base_url,
+            api_key=self.settings.llm_api_key,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout=self.settings.chat_timeout_seconds,
+        )
+
+    async def review_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+    ) -> ChatResult:
+        """Call the optional independent reviewer/verifier model."""
+        if max_tokens is None:
+            max_tokens = self.settings.reviewer_llm_max_tokens
+        return await self._chat_non_stream(
+            messages,
+            base_url=self.settings.reviewer_llm_base_url,
+            api_key=self.settings.reviewer_llm_api_key,
+            model=self.settings.reviewer_llm_model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout=self.settings.reviewer_llm_timeout_seconds,
+        )
+
+    async def fast_review_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+    ) -> ChatResult:
+        """Call the non-reasoning fast reviewer tier."""
+        if max_tokens is None:
+            max_tokens = self.settings.fast_reviewer_llm_max_tokens
+        return await self._chat_non_stream(
+            messages,
+            base_url=self.settings.fast_reviewer_llm_base_url,
+            api_key=self.settings.fast_reviewer_llm_api_key,
+            model=self.settings.fast_reviewer_llm_model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout=self.settings.fast_reviewer_llm_timeout_seconds,
+        )
+
+    async def _chat_non_stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        max_tokens: int,
+        temperature: float,
+        timeout: float,
+    ) -> ChatResult:
         payload = {
             "model": model,
             "messages": messages,
@@ -95,10 +156,10 @@ class ModelGateway:
         }
         try:
             body = await self._post_json(
-                f"{self.settings.llm_base_url}/chat/completions",
-                self.settings.llm_api_key,
+                f"{base_url}/chat/completions",
+                api_key,
                 payload,
-                self.settings.chat_timeout_seconds,
+                timeout,
             )
         except _ProviderError as exc:
             logger.warning("Chat provider HTTP failure status=%s model=%s", exc.status_code, model)

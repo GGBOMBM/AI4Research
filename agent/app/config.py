@@ -21,6 +21,13 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _float_env(name: str, default: float) -> float:
+    try:
+        return float(_env(name, str(default)))
+    except ValueError:
+        return default
+
+
 def _bool_env(name: str, default: bool = False) -> bool:
     value = _env(name, "true" if default else "false").lower()
     return value in {"1", "true", "yes", "on"}
@@ -35,6 +42,27 @@ class Settings:
         self.llm_api_key = _env("LLM_API_KEY")
         self.llm_chat_model = _env("LLM_CHAT_MODEL")
         self.llm_reasoning_model = _env("LLM_REASONING_MODEL", self.llm_chat_model)
+
+        # Optional independent reviewer/verifier model. Missing values fall back
+        # to the primary chat provider so existing installations keep working.
+        self.reviewer_llm_base_url = _env("REVIEWER_LLM_BASE_URL") or self.llm_base_url
+        self.reviewer_llm_api_key = _env("REVIEWER_LLM_API_KEY") or self.llm_api_key
+        self.reviewer_llm_model = (
+            _env("REVIEWER_LLM_MODEL")
+            or self.llm_reasoning_model
+            or self.llm_chat_model
+        )
+        # Fast reviewer tier: non-reasoning model for routine critic/claim
+        # checks; unresolved claims can escalate to the reasoning reviewer above.
+        self.fast_reviewer_llm_base_url = (
+            _env("FAST_REVIEWER_LLM_BASE_URL") or self.llm_base_url
+        )
+        self.fast_reviewer_llm_api_key = (
+            _env("FAST_REVIEWER_LLM_API_KEY") or self.llm_api_key
+        )
+        self.fast_reviewer_llm_model = (
+            _env("FAST_REVIEWER_LLM_MODEL") or self.llm_chat_model
+        )
 
         self.embedding_base_url = _env("EMBEDDING_BASE_URL").rstrip("/")
         self.embedding_api_key = _env("EMBEDDING_API_KEY")
@@ -63,7 +91,22 @@ class Settings:
         self.agent_max_queries = max(1, _int_env("AGENT_MAX_QUERIES", 3))
         self.agent_max_chunks_per_paper = max(1, _int_env("AGENT_MAX_CHUNKS_PER_PAPER", 2))
         self.agent_max_fulltext_papers = max(0, _int_env("AGENT_MAX_FULLTEXT_PAPERS", 2))
+        self.agent_fulltext_candidate_papers = max(
+            1, _int_env("AGENT_FULLTEXT_CANDIDATE_PAPERS", 4)
+        )
         self.agent_fulltext_chunks_per_paper = max(1, _int_env("AGENT_FULLTEXT_CHUNKS_PER_PAPER", 3))
+        self.agent_evidence_candidates = max(
+            8, min(100, _int_env("AGENT_EVIDENCE_CANDIDATES", 24))
+        )
+        self.agent_evidence_rerank_top_n = max(
+            4, min(50, _int_env("AGENT_EVIDENCE_RERANK_TOP_N", 12))
+        )
+        self.agent_evidence_top_k = max(
+            4, min(50, _int_env("AGENT_EVIDENCE_TOP_K", 8))
+        )
+        self.agent_evidence_mmr_lambda = min(
+            1.0, max(0.0, _float_env("AGENT_EVIDENCE_MMR_LAMBDA", 0.7))
+        )
         self.agent_fulltext_timeout_seconds = max(10, _int_env("AGENT_FULLTEXT_TIMEOUT_SECONDS", 60))
         self.agent_fulltext_max_bytes = max(1024 * 1024, _int_env("AGENT_FULLTEXT_MAX_BYTES", 20 * 1024 * 1024))
         self.agent_fulltext_max_pages = max(1, _int_env("AGENT_FULLTEXT_MAX_PAGES", 30))
@@ -96,6 +139,49 @@ class Settings:
         self.agent_run_store_dir = data_dir / "runs"
         self.agent_outline_max_chars = max(1000, _int_env("AGENT_OUTLINE_MAX_CHARS", 8000))
         self.agent_token_budget = max(0, _int_env("AGENT_TOKEN_BUDGET", 200000))
+        self.agent_claim_verification_enabled = _bool_env(
+            "AGENT_CLAIM_VERIFICATION_ENABLED", True
+        )
+        self.agent_claim_verification_max_claims = max(
+            1, _int_env("AGENT_CLAIM_VERIFICATION_MAX_CLAIMS", 30)
+        )
+        self.agent_claim_escalation_confidence = min(
+            1.0, max(0.0, _float_env("AGENT_CLAIM_ESCALATION_CONFIDENCE", 0.8))
+        )
+        self.agent_claim_prefilter_enabled = _bool_env(
+            "AGENT_CLAIM_PREFILTER_ENABLED", True
+        )
+        self.agent_claim_prefilter_min_overlap = min(
+            1.0, max(0.0, _float_env("AGENT_CLAIM_PREFILTER_MIN_OVERLAP", 0.5))
+        )
+        self.agent_claim_prefilter_max_citations = max(
+            1, _int_env("AGENT_CLAIM_PREFILTER_MAX_CITATIONS", 1)
+        )
+        self.agent_claim_prefilter_confidence = min(
+            1.0, max(0.0, _float_env("AGENT_CLAIM_PREFILTER_CONFIDENCE", 0.75))
+        )
+        self.agent_fast_reviewer_enabled = _bool_env(
+            "AGENT_FAST_REVIEWER_ENABLED", False
+        )
+        self.agent_auto_confirm_outline = _bool_env(
+            "AGENT_AUTO_CONFIRM_OUTLINE", False
+        )
+        self.agent_section_writing_enabled = _bool_env(
+            "AGENT_SECTION_WRITING_ENABLED", True
+        )
+        self.agent_max_write_sections = max(
+            2, min(20, _int_env("AGENT_MAX_WRITE_SECTIONS", 8))
+        )
+        self.agent_section_source_papers = max(
+            2, min(50, _int_env("AGENT_SECTION_SOURCE_PAPERS", 8))
+        )
+        self.agent_section_evidence = max(
+            2, min(50, _int_env("AGENT_SECTION_EVIDENCE", 8))
+        )
+        self.agent_section_concurrency = max(
+            1, min(6, _int_env("AGENT_SECTION_CONCURRENCY", 2))
+        )
+        self.agent_critic_enabled = _bool_env("AGENT_CRITIC_ENABLED", True)
         self.agent_auto_retries = max(0, _int_env("AGENT_AUTO_RETRIES", 1))
         self.agent_checkpoint_backend = (
             _env("AGENT_CHECKPOINT_BACKEND", "sqlite").lower() or "sqlite"
@@ -120,6 +206,20 @@ class Settings:
         self.prompt_version = "phase1-2026-12-18-outline"
 
         self.chat_timeout_seconds = 180
+        self.reviewer_llm_timeout_seconds = max(
+            15, _int_env("REVIEWER_LLM_TIMEOUT_SECONDS", 180)
+        )
+        # Reasoning-style reviewer models can spend most of the completion
+        # budget on reasoning_content before producing final JSON.
+        self.reviewer_llm_max_tokens = max(
+            1000, min(32000, _int_env("REVIEWER_LLM_MAX_TOKENS", 16000))
+        )
+        self.fast_reviewer_llm_timeout_seconds = max(
+            15, _int_env("FAST_REVIEWER_LLM_TIMEOUT_SECONDS", 180)
+        )
+        self.fast_reviewer_llm_max_tokens = max(
+            500, min(16000, _int_env("FAST_REVIEWER_LLM_MAX_TOKENS", 4000))
+        )
         self.embedding_timeout_seconds = 90
         self.rerank_timeout_seconds = 90
         self.search_timeout_seconds = 25

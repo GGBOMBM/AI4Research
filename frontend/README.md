@@ -53,7 +53,7 @@ src/
 | `/verify-email` | 邮箱验证：挂载时自动验证一次性 token，展示成功 / 失败，重复挂载或刷新不重复消费 |
 | `/` | 工作台：问候语、额度卡片（3 个每日名额）、开始新研究、最近任务、研究流程说明 |
 | `/tasks/new` | 新建研究：研究问题、关键词、可选参考文献数量、额度提示、幂等键提交、429 处理 |
-| `/tasks/:id` | 任务详情：进度、SSE 时间线、实时动态、人工确认 / 编辑大纲、取消任务、综述正文与 Markdown / DOCX / PDF 导出、来源与核验卡片、模型用量 |
+| `/tasks/:id` | 任务详情：进度、SSE 时间线、实时动态、人工确认 / 编辑大纲、取消任务、已取消任务重新运行、综述正文与 Markdown / DOCX / PDF 导出、来源与核验卡片、模型用量 |
 | `/account` | 账号设置：只读账号信息、更新显示名称 / 邮箱、邮箱验证状态与重发邮件、修改密码并自动维持当前登录会话 |
 | `/admin/users` | 管理员用户管理：搜索、分页、启用状态、角色调整、邮箱验证状态、今日剩余额度展示与重置、重置用户密码、确认与错误处理 |
 | `/403`、未匹配路径 | 无权限 / 页面不存在 |
@@ -65,7 +65,7 @@ src/
 - **注册与邮箱验证**：`AuthResponse.token` 视为可空。注册响应含 token 时保持自动登录；若 token 为空（要求邮箱验证的注册模式），不写入登录状态，切回登录模式并提示验证邮件已发送，登录用户名会预填。验证页在挂载时调用 `POST /auth/verify-email`，以内存 + `sessionStorage` 缓存 token 结果并对进行中的请求去重，避免开发环境重复挂载或刷新时重复消费一次性令牌；错误结果也缓存，但用户可手动“重新验证”。登录遇到 `EMAIL_NOT_VERIFIED` 时提供“重发验证邮件”：若用户名本身是邮箱则直接使用，否则通过 Prompt 输入邮箱。
 - **忘记 / 重置密码**：登录表单提供“忘记密码？”链接。`/forgot-password` 提交邮箱后展示不区分账号是否存在的通用成功状态；`MAIL_UNAVAILABLE` 通过统一错误码映射提示。`/reset-password` 从查询参数读取 token，客户端校验新密码 8–72 位与两次一致；成功后展示前往登录链接，`INVALID_ACCOUNT_TOKEN` / `PASSWORD_UNCHANGED` 有中文提示，缺少 token 时直接显示链接不完整。重置成功链接携带 `reset=success` 供登录页展示提示。
 - **SSE**：使用 `fetch` + `ReadableStream` 读取（因为 `EventSource` 无法携带 `Authorization`）；解析器支持分块缓冲、多行 `data:`、注释心跳、`CRLF` 边界、`id:` 更新 `Last-Event-ID`；按 `seq` 去重。事件流异常中断时在任务未终态的情况下按 1s / 2s / 4s / 8s 做指数退避，最多自动重连 4 次；连接稳定存活 10 秒后再次断线会重新获得重连次数。手动重试会立即重连。
-- **终态任务**：直接加载任务后不再打开 SSE；`COMPLETED` 时请求 `/review`；`FAILED` / `CANCELLED` 展示状态与错误信息。`FAILED` 另有“从失败处重试”入口，调用 `POST /tasks/{id}/retry`，成功后重新初始化任务并消费新的 SSE 流。
+- **终态任务**：直接加载任务后不再打开 SSE；`COMPLETED` 时请求 `/review`；`FAILED` / `CANCELLED` 展示状态与错误信息。`FAILED` 另有“从失败处重试”入口，调用 `POST /tasks/{id}/retry`，成功后重新初始化任务并消费新的 SSE 流。`CANCELLED` 另有“重新运行”入口，确认后调用 `POST /tasks/{id}/rerun` 创建新任务并跳转到新任务详情页，原取消任务保留。
 - **失败重试**：重试前显示确认对话框，提示会从 Checkpoint 继续并可能继续消耗 token；后端无 Checkpoint / 不允许重试时展示统一错误文案。成功后任务进入 `RETRYING`；后端 `TaskSseService` 会过滤重试标记之前的旧终态事件，页面不会因旧 `run.failed` 立即关闭 SSE。重试不重新扣每日配额。`run.retried` 事件还会清除本地失败文案与 finished_at。
 - **人工确认大纲**：`AWAITING_CONFIRM` 时任务详情展示可编辑大纲面板。大纲从 `outline.ready` / `run.awaiting_confirmation` 事件的 `data.outline` 恢复，按事件 `seq` 取最新值；刷新页面后依赖 SSE 回放重新获取，6 秒未收到则转为空状态并提供“重新获取大纲”（重新初始化并回放事件流，不并发打开 SSE）。确认时调用 `POST /tasks/{id}/confirm`；若后端返回的 TaskView 仍为 `AWAITING_CONFIRM`，前端保持面板并显示“已提交确认”，等待 SSE 的 `outline.confirmed` / 撰写事件推进，避免重复提交。空大纲提交表示接受原始大纲，最大 8000 字符。
 - **取消任务**：任何非终态任务在详情页页头都提供“取消任务”，大纲面板中也可取消；操作前有确认对话框，成功后应用返回的 TaskView，若为终态则立即收尾并中止 SSE。`run.cancelled` 事件同样按终态处理；终态任务不显示取消入口。

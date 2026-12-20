@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -11,10 +12,16 @@ from .errors import AgentError, ArtifactError, BudgetError, ModelError, SearchEr
 from langgraph.types import interrupt
 
 from .prompts import (
+    claim_support_messages,
+    critic_messages,
+    critic_revision_messages,
     format_authors,
     is_cjk,
     outline_messages,
+    outline_review_messages,
+    outline_revision_messages,
     query_expansion_messages,
+    section_write_messages,
     write_messages,
 )
 from .services.context import AgentContext
@@ -23,6 +30,12 @@ from .services.search import dedupe_papers, now_iso
 logger = logging.getLogger(__name__)
 
 CITATION_RE = re.compile(r"\[(\d+(?:\s*[,，]\s*\d+)*)\]")
+CLAIM_RISK_RE = re.compile(
+    r"\b(?:always|never|first|only|best|prove|proves|significant|significantly|"
+    r"increase|decrease|because|therefore|must|all|none|most)\b|"
+    r"[0-9]+(?:\.[0-9]+)?%?|显著|证明|唯一|首次|必须|因此|所有|从不",
+    re.IGNORECASE,
+)
 REFERENCE_HEADING_RE = re.compile(
     r"(?im)^\s{0,3}#{1,3}\s*(?:参考文献|references|bibliography)\s*$"
 )
@@ -207,10 +220,14 @@ def _budget_summary(state: dict[str, Any], settings: Any) -> dict[str, Any]:
 
 
 def _enforce_token_budget(state: dict[str, Any], settings: Any) -> None:
+    _enforce_usage_budget(state.get("model_usage") or {}, settings)
+
+
+def _enforce_usage_budget(model_usage: dict[str, Any], settings: Any) -> None:
     limit = int(getattr(settings, "agent_token_budget", 0) or 0)
     if limit <= 0:
         return
-    total = _usage_total_tokens(state.get("model_usage") or {})
+    total = _usage_total_tokens(model_usage)
     if total >= limit:
         raise BudgetError(f"本任务已达到模型 token 预算（{total}/{limit}），无法继续生成")
 
@@ -429,6 +446,355 @@ def _cited_numbers(text: str, valid: set[int]) -> set[int]:
     return cited
 
 
+def _renumber_citations(text: str, mapping: dict[int, int]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        numbers: list[int] = []
+        for part in re.split(r"\s*[,，]\s*", match.group(1)):
+            if not part.strip().isdigit():
+                continue
+            mapped = mapping.get(int(part))
+            if mapped is not None and mapped not in numbers:
+                numbers.append(mapped)
+        if not numbers:
+            return ""
+        if len(numbers) == 1:
+            return f"[{numbers[0]}]"
+        return "[" + ", ".join(str(number) for number in numbers) + "]"
+
+    return CITATION_RE.sub(replace, text)
+
+
+def _extract_claims(body: str, limit: int) -> list[dict[str, Any]]:
+    claims: list[dict[str, Any]] = []
+    for part in re.split(r"(?<=[。！？!?])|\n+|(?<=[.!?])\s+", body or ""):
+        text = re.sub(r"^\s*[-*+]\s+", "", str(part or "")).strip()
+        if not text or text.startswith("#"):
+            continue
+        numbers: list[int] = []
+        for match in CITATION_RE.finditer(text):
+            for token in re.split(r"\s*[,，]\s*", match.group(1)):
+                if token.strip().isdigit():
+                    number = int(token)
+                    if number not in numbers:
+                        numbers.append(number)
+        if not numbers:
+            continue
+        claims.append(
+            {
+                "claim_id": f"c{len(claims) + 1}",
+                "text": text[:2000],
+                "citations": numbers,
+            }
+        )
+        if len(claims) >= max(1, limit):
+            break
+    return claims
+
+
+def _claim_sources(
+    claim: dict[str, Any],
+    papers_by_index: dict[int, dict[str, Any]],
+    evidence_by_paper: dict[int, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    claim_terms = _query_terms(str(claim.get("text") or ""), [])
+    cited = []
+    for value in claim.get("citations") or []:
+        number = int(value)
+        if number not in cited:
+            cited.append(number)
+    # First give every cited paper at least one source so a multi-citation
+    # claim is not marked unsupported merely because earlier papers filled
+    # the context budget.
+    for index in cited:
+        paper = papers_by_index.get(index)
+        if not paper:
+            continue
+        title = str(paper.get("title") or "")[:300]
+        abstract = str(paper.get("abstract") or "").strip()
+        if abstract:
+            sources.append(
+                {
+                    "paper_index": index,
+                    "evidence_id": f"abstract-{index}",
+                    "title": title,
+                    "text": abstract[:1200],
+                }
+            )
+            continue
+        chunks = evidence_by_paper.get(index) or []
+        if chunks:
+            item = chunks[0]
+            sources.append(
+                {
+                    "paper_index": index,
+                    "evidence_id": str(item.get("chunk_id") or f"evidence-{index}"),
+                    "title": title,
+                    "text": str(item.get("text") or "")[:1000],
+                }
+            )
+    # Then add the most claim-relevant chunk(s) while keeping the context
+    # bounded.
+    for index in cited:
+        if len(sources) >= 8:
+            break
+        paper = papers_by_index.get(index)
+        if not paper:
+            continue
+        chunks = evidence_by_paper.get(index) or []
+        if not chunks:
+            continue
+        selected_chunks = [note for _, _, note in _bm25_order(chunks, claim_terms, 2)]
+        if not selected_chunks:
+            selected_chunks = chunks[:2]
+        title = str(paper.get("title") or "")[:300]
+        for item in selected_chunks:
+            if len(sources) >= 8:
+                break
+            sources.append(
+                {
+                    "paper_index": index,
+                    "evidence_id": str(item.get("chunk_id") or f"evidence-{index}"),
+                    "title": title,
+                    "text": str(item.get("text") or "")[:1000],
+                }
+            )
+    return sources[:8]
+
+
+async def _verify_claim_support(
+    body: str,
+    papers: list[dict[str, Any]],
+    evidence: list[dict[str, Any]],
+    ctx: AgentContext,
+    model_usage: dict[str, Any],
+    *,
+    reviewer_mode: str = "auto",
+) -> tuple[list[dict[str, Any]], list[str]]:
+    settings = ctx.settings
+    if not getattr(settings, "agent_claim_verification_enabled", True):
+        return [], []
+    limit = int(getattr(settings, "agent_claim_verification_max_claims", 30) or 30)
+    claims = _extract_claims(body, limit)
+    if not claims:
+        return [], []
+
+    papers_by_index = {
+        int(paper.get("index")): paper
+        for paper in papers
+        if paper.get("index") is not None
+    }
+    evidence_by_paper: dict[int, list[dict[str, Any]]] = {}
+    for item in evidence:
+        index = int(item.get("paper_index") or 0)
+        if index:
+            evidence_by_paper.setdefault(index, []).append(item)
+
+    payloads = {
+        claim["claim_id"]: {
+            **claim,
+            "sources": _claim_sources(claim, papers_by_index, evidence_by_paper),
+        }
+        for claim in claims
+    }
+
+    def rule_supported(claim: dict[str, Any]) -> dict[str, Any] | None:
+        if not getattr(settings, "agent_claim_prefilter_enabled", True):
+            return None
+        citations = claim.get("citations") or []
+        if len(citations) > int(getattr(settings, "agent_claim_prefilter_max_citations", 1)):
+            return None
+        text = CITATION_RE.sub("", str(claim.get("text") or ""))
+        if CLAIM_RISK_RE.search(text):
+            return None
+        sources = payloads[claim["claim_id"]].get("sources") or []
+        source_text = " ".join(str(source.get("text") or "") for source in sources).lower()
+        terms = _query_terms(text, [])
+        overlap = (
+            sum(1 for term in terms if term in source_text) / len(terms)
+            if terms
+            else 0.0
+        )
+        if overlap < float(getattr(settings, "agent_claim_prefilter_min_overlap", 0.5)):
+            return None
+        return {
+            **claim,
+            "supported": True,
+            "confidence": float(
+                getattr(settings, "agent_claim_prefilter_confidence", 0.75)
+            ),
+            "reason": f"规则预筛：关键词重合度 {overlap:.2f}",
+            "used_evidence_ids": [
+                str(source.get("evidence_id") or "") for source in sources
+            ],
+            "verified_by": "rule",
+            "escalated": False,
+        }
+
+    warnings: list[str] = []
+    token_limit = int(getattr(settings, "agent_token_budget", 0) or 0)
+    escalation_confidence = float(
+        getattr(settings, "agent_claim_escalation_confidence", 0.8) or 0.8
+    )
+
+    async def review_batch(
+        batch: list[dict[str, Any]], tier: str
+    ) -> list[dict[str, Any]]:
+        payload = [payloads[claim["claim_id"]] for claim in batch]
+        if tier == "fast":
+            result = await ctx.model.fast_review_chat(
+                claim_support_messages(payload),
+                temperature=0.0,
+            )
+        else:
+            result = await ctx.model.review_chat(
+                claim_support_messages(payload),
+                temperature=0.0,
+            )
+        _record_model_usage(
+            model_usage,
+            f"claim_verification.{tier}",
+            "verify_citations",
+            "chat",
+            result.model,
+            result.usage,
+        )
+        parsed = _load_json_value(result.content)
+        items = parsed.get("results") if isinstance(parsed, dict) else parsed
+        if not isinstance(items, list):
+            raise ModelError()
+        by_id = {
+            str(item.get("claim_id")): item
+            for item in items
+            if isinstance(item, dict) and item.get("claim_id") is not None
+        }
+        batch_reports: list[dict[str, Any]] = []
+        for claim in batch:
+            item = by_id.get(claim["claim_id"], {})
+            raw_supported = item.get("supported")
+            supported = raw_supported if isinstance(raw_supported, bool) else None
+            confidence = item.get("confidence")
+            try:
+                confidence = max(0.0, min(1.0, float(confidence)))
+            except (TypeError, ValueError):
+                confidence = None
+            used = item.get("used_evidence_ids")
+            batch_reports.append(
+                {
+                    **claim,
+                    "supported": supported,
+                    "confidence": confidence,
+                    "reason": str(item.get("reason") or "")[:500],
+                    "used_evidence_ids": [str(value) for value in used]
+                    if isinstance(used, list)
+                    else [],
+                    "verified_by": tier,
+                    "escalated": tier == "reasoning",
+                }
+            )
+        return batch_reports
+
+    def unavailable(claim: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **claim,
+            "supported": None,
+            "confidence": None,
+            "reason": "verification unavailable",
+            "used_evidence_ids": [],
+            "verified_by": None,
+            "escalated": False,
+        }
+
+    reports_by_id: dict[str, dict[str, Any]] = {}
+    target_claims = claims
+    if reviewer_mode != "reasoning":
+        for claim in claims:
+            rule_report = rule_supported(claim)
+            if rule_report is not None:
+                reports_by_id[claim["claim_id"]] = rule_report
+        target_claims = [
+            claim
+            for claim in claims
+            if claim["claim_id"] not in reports_by_id
+        ]
+    target_batches = [
+        target_claims[start:start + 10]
+        for start in range(0, len(target_claims), 10)
+    ]
+    fast_enabled = bool(getattr(settings, "agent_fast_reviewer_enabled", False))
+    if reviewer_mode == "reasoning" or not fast_enabled:
+        for batch in target_batches:
+            if token_limit > 0 and _usage_total_tokens(model_usage) >= token_limit:
+                warnings.append("模型 token 预算不足，已跳过剩余 claim-level 引用核验")
+                break
+            try:
+                batch_reports = await review_batch(batch, "reasoning")
+            except Exception as exc:
+                logger.warning("Claim verification failed: %s", exc.__class__.__name__)
+                warnings.append("claim-level 引用支撑核验不可用，已保留编号核验结果")
+                batch_reports = [unavailable(claim) for claim in batch]
+            for report in batch_reports:
+                reports_by_id[report["claim_id"]] = report
+    else:
+        for batch in target_batches:
+            if token_limit > 0 and _usage_total_tokens(model_usage) >= token_limit:
+                warnings.append("模型 token 预算不足，已跳过剩余 claim-level 引用核验")
+                break
+            try:
+                batch_reports = await review_batch(batch, "fast")
+            except Exception as fast_exc:
+                logger.warning(
+                    "Fast claim verification failed: %s", fast_exc.__class__.__name__
+                )
+                warnings.append("快速 claim 核验不可用，已回退 reasoning Reviewer")
+                try:
+                    batch_reports = await review_batch(batch, "reasoning")
+                except Exception as exc:
+                    logger.warning(
+                        "Claim verification fallback failed: %s", exc.__class__.__name__
+                    )
+                    batch_reports = [unavailable(claim) for claim in batch]
+            for report in batch_reports:
+                reports_by_id[report["claim_id"]] = report
+
+        escalated = [
+            claim
+            for claim in target_claims
+            if reports_by_id.get(claim["claim_id"], {}).get("verified_by") == "fast"
+            and (
+                reports_by_id[claim["claim_id"]].get("supported") is not True
+                or reports_by_id[claim["claim_id"]].get("confidence") is None
+                or reports_by_id[claim["claim_id"]].get("confidence") < escalation_confidence
+            )
+        ]
+        for start in range(0, len(escalated), 10):
+            batch = escalated[start:start + 10]
+            if token_limit > 0 and _usage_total_tokens(model_usage) >= token_limit:
+                warnings.append("模型 token 预算不足，已跳过剩余 claim reasoning 升级")
+                break
+            try:
+                batch_reports = await review_batch(batch, "reasoning")
+                for report in batch_reports:
+                    reports_by_id[report["claim_id"]] = report
+            except Exception as exc:
+                logger.warning(
+                    "Claim reasoning escalation failed: %s", exc.__class__.__name__
+                )
+                warnings.append("部分 claim 的 reasoning 复核不可用，已保留快速核验结果")
+
+    reports = [
+        reports_by_id.get(claim["claim_id"]) or unavailable(claim)
+        for claim in claims
+    ]
+    unsupported = sum(1 for item in reports if item.get("supported") is False)
+    missing = sum(1 for item in reports if item.get("supported") is None)
+    if unsupported:
+        warnings.append(f"发现 {unsupported} 条引用未得到来源支持")
+    if missing:
+        warnings.append(f"有 {missing} 条引用未完成语义支撑核验")
+    return reports, warnings
+
+
 async def query_expand_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict[str, Any]:
     settings = ctx.settings
     _start(run, "query_expand", "Planner", "PLANNING", PROGRESS["query_expand_start"], "生成检索策略")
@@ -588,13 +954,17 @@ async def fetch_fulltext_node(state: dict[str, Any], run: Any, ctx: AgentContext
     candidates: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     if settings.agent_max_fulltext_papers > 0:
+        candidate_limit = max(
+            settings.agent_max_fulltext_papers,
+            int(getattr(settings, "agent_fulltext_candidate_papers", 4) or 4),
+        )
         for paper in papers:
             pdf_url = str(paper.get("pdf_url") or "").strip()
             if not pdf_url or pdf_url in seen_urls:
                 continue
             seen_urls.add(pdf_url)
             candidates.append(paper)
-            if len(candidates) >= settings.agent_max_fulltext_papers:
+            if len(candidates) >= candidate_limit:
                 break
     if not candidates:
         warnings.append("候选文献没有可用的开放获取 PDF，继续使用摘要证据")
@@ -620,8 +990,12 @@ async def fetch_fulltext_node(state: dict[str, Any], run: Any, ctx: AgentContext
 
         results = await asyncio.gather(*(fetch_one(paper) for paper in candidates))
         failed = 0
+        successful = 0
         for paper, text, error in results:
             if error is None and text:
+                if successful >= settings.agent_max_fulltext_papers:
+                    continue
+                successful += 1
                 fulltexts[_paper_text_key(paper)] = text
                 paper["evidence_level"] = "fulltext"
                 paper["fulltext_chars"] = len(text)
@@ -720,6 +1094,114 @@ async def extract_notes_node(state: dict[str, Any], run: Any, ctx: AgentContext)
     return {"notes": notes}
 
 
+def _note_hit(note: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "chunk_id": note.get("chunk_id"),
+        "paper_id": note.get("paper_id"),
+        "paper_index": note.get("paper_index"),
+        "title": note.get("title") or "",
+        "section": note.get("section") or "abstract",
+        "chunk_index": note.get("chunk_index"),
+        "year": note.get("year") or 0,
+        "doi": note.get("doi"),
+        "source": note.get("source"),
+        "text": note.get("text") or "",
+        "score": 0.0,
+    }
+
+
+def _bm25_order(
+    notes: list[dict[str, Any]],
+    terms: list[str],
+    limit: int,
+) -> list[tuple[float, int, dict[str, Any]]]:
+    if not notes or not terms:
+        return []
+    term_set = set(terms)
+    documents: list[list[str]] = []
+    document_frequency: dict[str, int] = {}
+    for note in notes:
+        tokens = QUERY_TOKEN_RE.findall(str(note.get("text") or "").lower())
+        documents.append(tokens)
+        for token in set(tokens):
+            if token in term_set:
+                document_frequency[token] = document_frequency.get(token, 0) + 1
+    total = len(documents)
+    average_length = sum(len(tokens) for tokens in documents) / max(1, total) or 1.0
+    ranked: list[tuple[float, int, dict[str, Any]]] = []
+    for index, note in enumerate(notes):
+        tokens = documents[index]
+        counts: dict[str, int] = {}
+        for token in tokens:
+            if token in term_set:
+                counts[token] = counts.get(token, 0) + 1
+        if not counts:
+            continue
+        score = 0.0
+        for term, frequency in counts.items():
+            df = document_frequency.get(term, 0)
+            idf = math.log(1 + (total - df + 0.5) / (df + 0.5))
+            denominator = frequency + 1.5 * (
+                1 - 0.75 + 0.75 * len(tokens) / average_length
+            )
+            score += idf * (frequency * 2.5 / denominator)
+        ranked.append((score, index, note))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return ranked[:limit]
+
+
+def _cosine_similarity(left: list[float], right: list[float]) -> float:
+    if not left or not right or len(left) != len(right):
+        return 0.0
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(value * value for value in left))
+    right_norm = math.sqrt(sum(value * value for value in right))
+    if left_norm == 0 or right_norm == 0:
+        return 0.0
+    return dot / (left_norm * right_norm)
+
+
+def _mmr_select(
+    items: list[dict[str, Any]],
+    vectors: dict[str, list[float]],
+    limit: int,
+    diversity: float,
+) -> list[dict[str, Any]]:
+    if not items:
+        return []
+    limit = max(1, min(limit, len(items)))
+    scores = [float(item.get("score") or 0.0) for item in items]
+    low, high = min(scores), max(scores)
+    relevance = [
+        (score - low) / (high - low) if high > low else 1.0
+        for score in scores
+    ]
+    selected: list[int] = [max(range(len(items)), key=lambda index: relevance[index])]
+    remaining = [index for index in range(len(items)) if index not in selected]
+    while remaining and len(selected) < limit:
+        best_index = remaining[0]
+        best_score = -1e9
+        for index in remaining:
+            item_vector = vectors.get(str(items[index].get("chunk_id") or ""), [])
+            similarity = max(
+                (
+                    _cosine_similarity(
+                        item_vector,
+                        vectors.get(str(items[other].get("chunk_id") or ""), []),
+                    )
+                    for other in selected
+                ),
+                default=0.0,
+            )
+            score = diversity * relevance[index] - (1 - diversity) * similarity
+            if score > best_score:
+                best_score = score
+                best_index = index
+        selected.append(best_index)
+        remaining.remove(best_index)
+    return [items[index] for index in selected]
+
+
 async def retrieve_evidence_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict[str, Any]:
     settings = ctx.settings
     _start(run, "retrieve_evidence", "Retriever", "READING", PROGRESS["retrieve_start"], "Embedding 并召回证据片段")
@@ -764,7 +1246,14 @@ async def retrieve_evidence_node(state: dict[str, Any], run: Any, ctx: AgentCont
                 }
             )
         await ctx.vectors.replace_task_chunks(run.user_id, run.task_id, rows)
-        query_result = await ctx.model.embed_one_with_usage(query_text)
+        query_texts = [query_text]
+        for item in state.get("queries") or []:
+            text = str(item or "").strip()[:500]
+            if text and text not in query_texts:
+                query_texts.append(text)
+            if len(query_texts) >= 4:
+                break
+        query_result = await ctx.model.embed_with_usage(query_texts)
         _record_model_usage(
             model_usage,
             "retrieve_evidence.embedding",
@@ -773,14 +1262,60 @@ async def retrieve_evidence_node(state: dict[str, Any], run: Any, ctx: AgentCont
             query_result.model,
             query_result.usage,
         )
-        query_vector = query_result.vectors[0]
-        hits = await ctx.vectors.search(run.user_id, run.task_id, query_vector, limit=16)
-        if hits:
+        if len(query_result.vectors) != len(query_texts):
+            raise ModelError()
+        note_vectors_by_chunk = {
+            str(note.get("chunk_id")): vector
+            for note, vector in zip(notes, note_vectors)
+        }
+        dense_lists: list[list[dict[str, Any]]] = []
+        for query_vector in query_result.vectors:
+            try:
+                dense_lists.append(
+                    await ctx.vectors.search(
+                        run.user_id,
+                        run.task_id,
+                        query_vector,
+                        limit=settings.agent_evidence_candidates,
+                    )
+                )
+            except AgentError as exc:
+                logger.warning("Vector query search failed: %s", exc.__class__.__name__)
+                warnings.append("部分查询的向量检索失败，已使用其余结果")
+        lexical = _bm25_order(
+            notes,
+            _query_terms(" ".join(query_texts), []),
+            settings.agent_evidence_candidates,
+        )
+        fused_scores: dict[str, float] = {}
+        hit_map: dict[str, dict[str, Any]] = {}
+
+        def add_ranked(ranked_hits: list[dict[str, Any]]) -> None:
+            for rank, hit in enumerate(ranked_hits, start=1):
+                chunk_id = str(hit.get("chunk_id") or "")
+                if not chunk_id:
+                    continue
+                fused_scores[chunk_id] = fused_scores.get(chunk_id, 0.0) + 1.0 / (60 + rank)
+                hit_map.setdefault(chunk_id, hit)
+
+        for ranked_hits in dense_lists:
+            add_ranked(ranked_hits)
+        for _, _, note in lexical:
+            add_ranked([_note_hit(note)])
+        combined: list[dict[str, Any]] = []
+        for chunk_id, score in sorted(
+            fused_scores.items(), key=lambda item: -item[1]
+        )[: settings.agent_evidence_candidates]:
+            item = hit_map.get(chunk_id)
+            if item is not None:
+                combined.append({**item, "score": score})
+
+        if combined:
             try:
                 rerank_result = await ctx.model.rerank_with_usage(
                     query_text,
-                    [hit["text"] for hit in hits],
-                    top_n=8,
+                    [hit["text"] for hit in combined],
+                    top_n=min(settings.agent_evidence_rerank_top_n, len(combined)),
                 )
                 _record_model_usage(
                     model_usage,
@@ -790,47 +1325,41 @@ async def retrieve_evidence_node(state: dict[str, Any], run: Any, ctx: AgentCont
                     rerank_result.model,
                     rerank_result.usage,
                 )
+                reranked: list[dict[str, Any]] = []
                 seen: set[int] = set()
                 for item in rerank_result.items:
-                    if item.index in seen or item.index < 0 or item.index >= len(hits):
+                    if item.index in seen or item.index < 0 or item.index >= len(combined):
                         continue
                     seen.add(item.index)
-                    selected_hit = dict(hits[item.index])
+                    selected_hit = dict(combined[item.index])
                     selected_hit["score"] = item.score
-                    evidence.append(selected_hit)
-                if not evidence:
+                    reranked.append(selected_hit)
+                if not reranked:
                     raise ModelError()
+                evidence = _mmr_select(
+                    reranked,
+                    note_vectors_by_chunk,
+                    settings.agent_evidence_top_k,
+                    settings.agent_evidence_mmr_lambda,
+                )
             except AgentError as exc:
-                logger.warning("Evidence rerank failed, keeping vector order: %s", exc.__class__.__name__)
-                warnings.append("证据片段 Rerank 不可用，已按向量相似度排序")
-                evidence = hits[:8]
+                logger.warning(
+                    "Evidence rerank failed, keeping fused order: %s", exc.__class__.__name__
+                )
+                warnings.append("证据片段 Rerank 不可用，已按多查询融合结果排序")
+                evidence = _mmr_select(
+                    combined[: settings.agent_evidence_rerank_top_n],
+                    note_vectors_by_chunk,
+                    settings.agent_evidence_top_k,
+                    settings.agent_evidence_mmr_lambda,
+                )
         else:
             warnings.append("向量检索未召回证据，已回退使用摘要片段")
-            evidence = [
-                {
-                    "chunk_id": note.get("chunk_id"),
-                    "paper_id": note.get("paper_id"),
-                    "paper_index": note.get("paper_index"),
-                    "chunk_index": note.get("chunk_index"),
-                    "text": note.get("text"),
-                    "score": 0.0,
-                }
-                for note in notes[:8]
-            ]
+            evidence = [_note_hit(note) for note in notes[: settings.agent_evidence_top_k]]
     except AgentError as exc:
         logger.warning("Vector evidence retrieval unavailable: %s", exc.__class__.__name__)
         warnings.append("向量检索服务不可用，已回退使用摘要片段")
-        evidence = [
-            {
-                "chunk_id": note.get("chunk_id"),
-                "paper_id": note.get("paper_id"),
-                "paper_index": note.get("paper_index"),
-                "chunk_index": note.get("chunk_index"),
-                "text": note.get("text"),
-                "score": 0.0,
-            }
-            for note in notes[:8]
-        ]
+        evidence = [_note_hit(note) for note in notes[: settings.agent_evidence_top_k]]
 
     _complete(
         run,
@@ -939,13 +1468,14 @@ async def outline_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> di
         outline = _fallback_outline(question)
     outline = _ensure_outline_title(outline, question)[: settings.agent_outline_max_chars]
 
+    auto_confirm = bool(getattr(settings, "agent_auto_confirm_outline", False))
     _complete(
         run,
         "outline",
         "Planner",
         "OUTLINING",
         PROGRESS["outline_end"],
-        "大纲已生成，等待确认",
+        "大纲已生成，等待自动审稿" if auto_confirm else "大纲已生成，等待确认",
         outline_chars=len(outline),
         warnings=warnings,
     )
@@ -953,12 +1483,15 @@ async def outline_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> di
         event_type="outline.ready",
         node="outline",
         agent="Planner",
-        status="awaiting_confirmation",
+        status="outlining" if auto_confirm else "awaiting_confirmation",
         data={
             "task_status": "OUTLINING",
             "progress": PROGRESS["outline_end"],
-            "message": "大纲已生成，请在确认后继续撰写",
+            "message": "大纲已生成，将由 Reviewer 模型自动审稿"
+            if auto_confirm
+            else "大纲已生成，请在确认后继续撰写",
             "outline": outline,
+            "auto_confirm": auto_confirm,
         },
     )
     return {
@@ -968,8 +1501,155 @@ async def outline_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> di
     }
 
 
+async def _review_outline(
+    question: str,
+    keywords: list[str],
+    outline: str,
+    ctx: AgentContext,
+    model_usage: dict[str, Any],
+) -> tuple[str, dict[str, Any], list[str]]:
+    settings = ctx.settings
+    warnings: list[str] = []
+    report: dict[str, Any] = {
+        "reviewer_model": getattr(settings, "fast_reviewer_llm_model", None),
+        "reviewer_tier": "fast",
+        "approved": None,
+        "overall_score": None,
+        "issues": [],
+        "revised": False,
+    }
+    try:
+        _enforce_usage_budget(model_usage, settings)
+        if getattr(settings, "agent_fast_reviewer_enabled", False):
+            try:
+                result = await ctx.model.fast_review_chat(
+                    outline_review_messages(question, keywords, outline),
+                    temperature=0.0,
+                )
+                usage_key = "outline.review"
+            except Exception as fast_exc:
+                logger.warning(
+                    "Fast outline review failed: %s", fast_exc.__class__.__name__
+                )
+                warnings.append("大纲快速审稿不可用，已回退 reasoning Reviewer")
+                result = await ctx.model.review_chat(
+                    outline_review_messages(question, keywords, outline),
+                    temperature=0.0,
+                )
+                usage_key = "outline.review.reasoning"
+                report["reviewer_tier"] = "reasoning"
+                report["reviewer_model"] = getattr(settings, "reviewer_llm_model", None)
+        else:
+            result = await ctx.model.review_chat(
+                outline_review_messages(question, keywords, outline),
+                temperature=0.0,
+            )
+            usage_key = "outline.review.reasoning"
+            report["reviewer_tier"] = "reasoning"
+            report["reviewer_model"] = getattr(settings, "reviewer_llm_model", None)
+        _record_model_usage(
+            model_usage,
+            usage_key,
+            "outline",
+            "chat",
+            result.model,
+            result.usage,
+        )
+        report["reviewer_model"] = result.model
+        parsed = _load_json_value(result.content)
+        if not isinstance(parsed, dict):
+            raise ModelError()
+        report["approved"] = parsed.get("approved") if isinstance(parsed.get("approved"), bool) else None
+        report["issues"] = [
+            item for item in (parsed.get("issues") or []) if isinstance(item, dict)
+        ]
+        try:
+            report["overall_score"] = max(
+                0.0, min(1.0, float(parsed.get("overall_score")))
+            )
+        except (TypeError, ValueError):
+            report["overall_score"] = None
+    except AgentError as exc:
+        logger.warning("Outline review failed: %s", exc.__class__.__name__)
+        warnings.append("大纲自动审稿不可用，已按原大纲继续")
+        return outline, report, warnings
+
+    blockers = [
+        item
+        for item in report["issues"]
+        if str(item.get("severity") or "").lower() in {"high", "medium"}
+    ]
+    if report.get("approved") is not False and not blockers:
+        return outline, report, warnings
+    if not blockers:
+        blockers = [{"severity": "high", "comment": "reviewer did not approve the outline"}]
+    try:
+        _enforce_usage_budget(model_usage, settings)
+        revision = await ctx.model.chat(
+            outline_revision_messages(question, keywords, outline, blockers),
+            model=settings.llm_chat_model,
+            max_tokens=1200,
+            temperature=0.2,
+            stream=False,
+        )
+        revised = _strip_outer_code_fence(revision.content).strip()
+        if not revised:
+            raise ModelError()
+        _record_model_usage(
+            model_usage,
+            "outline.revision",
+            "outline",
+            "chat",
+            revision.model,
+            revision.usage,
+        )
+        report["revised"] = True
+        warnings.append("大纲自动审稿未通过，已使用修订后的大纲")
+        return revised, report, warnings
+    except AgentError as exc:
+        logger.warning("Outline revision failed: %s", exc.__class__.__name__)
+        warnings.append("大纲自动修订不可用，已按原大纲继续")
+        return outline, report, warnings
+
+
 async def confirm_outline_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict[str, Any]:
+    settings = ctx.settings
     original = str(state.get("outline") or "")
+    warnings: list[str] = []
+    model_usage = dict(state.get("model_usage") or {})
+    outline_review: dict[str, Any] = {}
+    if getattr(settings, "agent_auto_confirm_outline", False):
+        outline, outline_review, warnings = await _review_outline(
+            str(state.get("question") or ""),
+            list(state.get("keywords") or []),
+            original,
+            ctx,
+            model_usage,
+        )
+        if not outline.strip():
+            outline = original
+        outline = _ensure_outline_title(outline, str(state.get("question") or ""))
+        outline = outline[: settings.agent_outline_max_chars]
+        run.emit(
+            event_type="outline.confirmed",
+            node="outline",
+            agent="Reviewer",
+            status="completed",
+            data={
+                "task_status": "OUTLINING",
+                "progress": PROGRESS["outline_confirm"],
+                "message": "大纲已自动审稿并确认，继续撰写",
+                "auto_confirmed": True,
+                "outline_review": outline_review,
+            },
+        )
+        return {
+            "outline": outline,
+            "outline_review": outline_review,
+            "model_usage": model_usage,
+            "warnings": _merged_warnings(state, warnings),
+        }
+
     value = interrupt({"outline": original})
     if isinstance(value, dict):
         edited = value.get("outline")
@@ -981,7 +1661,7 @@ async def confirm_outline_node(state: dict[str, Any], run: Any, ctx: AgentContex
     if not outline:
         raise ModelError("大纲为空，无法继续撰写")
     outline = _ensure_outline_title(outline, str(state.get("question") or ""))
-    outline = outline[: ctx.settings.agent_outline_max_chars]
+    outline = outline[: settings.agent_outline_max_chars]
     run.emit(
         event_type="outline.confirmed",
         node="outline",
@@ -996,6 +1676,251 @@ async def confirm_outline_node(state: dict[str, Any], run: Any, ctx: AgentContex
     return {"outline": outline}
 
 
+def _parse_outline_sections(outline: str) -> tuple[str, list[dict[str, Any]]]:
+    title = ""
+    sections: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for raw in (outline or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("# ") and not title:
+            title = line
+            continue
+        if line.startswith("## "):
+            if current is not None:
+                sections.append(current)
+            current = {"heading": line, "bullets": []}
+            continue
+        if current is not None:
+            current["bullets"].append(line)
+    if current is not None:
+        sections.append(current)
+    return title, [section for section in sections if section.get("bullets") or section.get("heading")]
+
+
+def _section_context(
+    section: dict[str, Any],
+    papers: list[dict[str, Any]],
+    evidence: list[dict[str, Any]],
+    settings: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    text = " ".join(
+        [str(section.get("heading") or ""), *[str(item) for item in section.get("bullets") or []]]
+    )
+    terms = _query_terms(text, [])
+    paper_notes = [
+        {
+            "chunk_id": str(paper.get("index")),
+            "text": f"{paper.get('title') or ''}\n{str(paper.get('abstract') or '')[:3000]}",
+        }
+        for paper in papers
+    ]
+    paper_by_id = {str(paper.get("index")): paper for paper in papers}
+    ranked_papers = _bm25_order(
+        paper_notes,
+        terms,
+        max(2, int(getattr(settings, "agent_section_source_papers", 8) or 8)),
+    )
+    section_papers = [
+        paper_by_id[str(note["chunk_id"])]
+        for _, _, note in ranked_papers
+        if str(note.get("chunk_id")) in paper_by_id
+    ]
+    if not section_papers:
+        section_papers = papers[: max(2, int(getattr(settings, "agent_section_source_papers", 8) or 8))]
+    selected_indexes = {int(paper.get("index") or 0) for paper in section_papers}
+    evidence_pool = [
+        item
+        for item in evidence
+        if int(item.get("paper_index") or 0) in selected_indexes
+    ] or evidence
+    ranked_evidence = _bm25_order(
+        evidence_pool,
+        terms,
+        max(2, int(getattr(settings, "agent_section_evidence", 8) or 8)),
+    )
+    section_evidence = [note for _, _, note in ranked_evidence]
+    if not section_evidence:
+        section_evidence = evidence_pool[: max(2, int(getattr(settings, "agent_section_evidence", 8) or 8))]
+    return section_papers, section_evidence
+
+
+async def _write_sections(
+    state: dict[str, Any],
+    ctx: AgentContext,
+    papers: list[dict[str, Any]],
+    evidence: list[dict[str, Any]],
+    question: str,
+    keywords: list[str],
+    outline: str,
+    model_usage: dict[str, Any],
+) -> str | None:
+    settings = ctx.settings
+    title, sections = _parse_outline_sections(outline)
+    max_sections = max(2, int(getattr(settings, "agent_max_write_sections", 8) or 8))
+    if len(sections) < 2 or len(sections) > max_sections:
+        return None
+    parts: list[str] = []
+    if title:
+        parts.append(title)
+    semaphore = asyncio.Semaphore(
+        max(1, int(getattr(settings, "agent_section_concurrency", 2) or 2))
+    )
+
+    async def write_one(
+        index: int, section: dict[str, Any]
+    ) -> tuple[str, str]:
+        async with semaphore:
+            _enforce_usage_budget(model_usage, settings)
+            section_papers, section_evidence = _section_context(
+                section, papers, evidence, settings
+            )
+            result = await ctx.model.chat(
+                section_write_messages(
+                    question,
+                    keywords,
+                    str(section.get("heading") or ""),
+                    [str(item) for item in section.get("bullets") or []],
+                    section_papers,
+                    section_evidence,
+                    section_index=index,
+                    section_count=len(sections),
+                ),
+                model=settings.llm_chat_model,
+                max_tokens=1400,
+                temperature=0.25,
+                stream=False,
+            )
+            content = _strip_outer_code_fence(result.content).strip()
+            if not content:
+                raise ModelError()
+            heading = str(section.get("heading") or "").strip()
+            if heading and content.startswith(heading):
+                content = content[len(heading):].lstrip()
+            _record_model_usage(
+                model_usage,
+                "write",
+                "write",
+                "chat",
+                result.model,
+                result.usage,
+            )
+            return heading, content
+
+    results = await asyncio.gather(
+        *(write_one(index, section) for index, section in enumerate(sections, start=1))
+    )
+    for heading, content in results:
+        parts.append(heading)
+        parts.append(content)
+    return "\n\n".join(parts).strip()
+
+
+async def _critic_revision(
+    question: str,
+    outline: str,
+    draft: str,
+    model_usage: dict[str, Any],
+    ctx: AgentContext,
+) -> tuple[dict[str, Any], str, list[str]]:
+    settings = ctx.settings
+    if not getattr(settings, "agent_critic_enabled", True):
+        return {}, draft, []
+    warnings: list[str] = []
+    report: dict[str, Any] = {
+        "reviewer_model": getattr(settings, "fast_reviewer_llm_model", None),
+        "reviewer_tier": "fast",
+        "issues": [],
+        "revised": False,
+    }
+    try:
+        _enforce_usage_budget(model_usage, settings)
+        if getattr(settings, "agent_fast_reviewer_enabled", False):
+            try:
+                result = await ctx.model.fast_review_chat(
+                    critic_messages(question, outline, draft),
+                    temperature=0.0,
+                )
+                usage_key = "critic"
+            except Exception as fast_exc:
+                logger.warning(
+                    "Fast critic review failed: %s", fast_exc.__class__.__name__
+                )
+                warnings.append("critic 快速审稿不可用，已回退 reasoning Reviewer")
+                result = await ctx.model.review_chat(
+                    critic_messages(question, outline, draft),
+                    temperature=0.0,
+                )
+                usage_key = "critic.reasoning"
+                report["reviewer_tier"] = "reasoning"
+                report["reviewer_model"] = getattr(settings, "reviewer_llm_model", None)
+        else:
+            result = await ctx.model.review_chat(
+                critic_messages(question, outline, draft),
+                temperature=0.0,
+            )
+            usage_key = "critic.reasoning"
+            report["reviewer_tier"] = "reasoning"
+            report["reviewer_model"] = getattr(settings, "reviewer_llm_model", None)
+        _record_model_usage(
+            model_usage,
+            usage_key,
+            "write",
+            "chat",
+            result.model,
+            result.usage,
+        )
+        report["reviewer_model"] = result.model
+        parsed = _load_json_value(result.content)
+        if not isinstance(parsed, dict):
+            raise ModelError()
+        issues = parsed.get("issues") if isinstance(parsed.get("issues"), list) else []
+        report["issues"] = [item for item in issues if isinstance(item, dict)]
+        try:
+            report["overall_score"] = max(0.0, min(1.0, float(parsed.get("overall_score"))))
+        except (TypeError, ValueError):
+            report["overall_score"] = None
+    except AgentError as exc:
+        logger.warning("Critic review failed: %s", exc.__class__.__name__)
+        warnings.append("critic 审稿不可用，已保留原稿")
+        return report, draft, warnings
+
+    blockers = [
+        item
+        for item in report["issues"]
+        if str(item.get("severity") or "").lower() in {"high", "medium"}
+    ]
+    if not blockers:
+        return report, draft, warnings
+    try:
+        _enforce_usage_budget(model_usage, settings)
+        revision = await ctx.model.chat(
+            critic_revision_messages(question, draft, blockers),
+            model=settings.llm_chat_model,
+            max_tokens=4000,
+            temperature=0.2,
+            stream=False,
+        )
+        revised = _strip_outer_code_fence(revision.content).strip()
+        if not revised:
+            raise ModelError()
+        _record_model_usage(
+            model_usage,
+            "write.revision",
+            "write",
+            "chat",
+            revision.model,
+            revision.usage,
+        )
+        report["revised"] = True
+        return report, revised, warnings
+    except AgentError as exc:
+        logger.warning("Critic revision failed: %s", exc.__class__.__name__)
+        warnings.append("critic 修订不可用，已保留原稿")
+        return report, draft, warnings
+
+
 async def write_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict[str, Any]:
     settings = ctx.settings
     _start(run, "write", "Writer", "WRITING", PROGRESS["write_start"], "基于证据撰写文献综述")
@@ -1008,19 +1933,39 @@ async def write_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict
     model_usage = dict(state.get("model_usage") or {})
     _enforce_token_budget(state, settings)
 
-    result = await ctx.model.chat(
-        write_messages(question, keywords, papers, evidence, outline=outline),
-        model=settings.llm_chat_model,
-        max_tokens=4000,
-        temperature=0.25,
-        stream=True,
-    )
-    content = _strip_outer_code_fence(result.content)
+    content = ""
+    sectioned = False
+    if getattr(settings, "agent_section_writing_enabled", True):
+        try:
+            content = await _write_sections(
+                state, ctx, papers, evidence, question, keywords, outline, model_usage
+            ) or ""
+            sectioned = bool(content)
+        except Exception as exc:
+            logger.warning("Section writing failed: %s", exc.__class__.__name__)
+            warnings.append("分章节写作不可用，已回退整篇写作")
+            content = ""
     if not content:
-        raise ModelError()
-    model_usage["write"] = {"model": result.model, "usage": result.usage}
-    if result.finish_reason == "length":
-        warnings.append("模型输出达到最大长度，综述可能被截断")
+        result = await ctx.model.chat(
+            write_messages(question, keywords, papers, evidence, outline=outline),
+            model=settings.llm_chat_model,
+            max_tokens=4000,
+            temperature=0.25,
+            stream=True,
+        )
+        content = _strip_outer_code_fence(result.content)
+        if not content:
+            raise ModelError()
+        model_usage["write"] = {"model": result.model, "usage": result.usage}
+        if result.finish_reason == "length":
+            warnings.append("模型输出达到最大长度，综述可能被截断")
+
+    critic_report: dict[str, Any] = {}
+    if getattr(settings, "agent_critic_enabled", True):
+        critic_report, content, critic_warnings = await _critic_revision(
+            question, outline, content, model_usage, ctx
+        )
+        warnings.extend(critic_warnings)
     _complete(
         run,
         "write",
@@ -1029,10 +1974,14 @@ async def write_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict
         PROGRESS["write_end"],
         "综述初稿撰写完成",
         report_chars=len(content),
+        sectioned=sectioned,
+        critic_issues=len(critic_report.get("issues") or []),
+        critic_revised=bool(critic_report.get("revised")),
         warnings=warnings,
     )
     return {
         "report_body": content,
+        "critic_report": critic_report,
         "model_usage": model_usage,
         "warnings": _merged_warnings(state, warnings),
     }
@@ -1041,14 +1990,37 @@ async def write_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict
 async def verify_citations_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict[str, Any]:
     _start(run, "verify_citations", "Verifier", "VERIFYING", PROGRESS["verify_start"], "回查引用编号并生成参考文献")
     papers = list(state.get("ranked_papers") or [])
+    evidence = list(state.get("evidence") or [])
     body = _strip_generated_references(str(state.get("report_body") or ""))
     valid = {int(paper.get("index") or 0) for paper in papers if paper.get("index")}
     body, invalid_numbers = _sanitize_citations(body, valid)
     cited = _cited_numbers(body, valid)
     chinese = is_cjk(str(state.get("question") or ""))
+    model_usage = dict(state.get("model_usage") or {})
     if not TITLE_RE.match(body):
         title = "文献综述" if chinese else "Literature Review"
         body = f"# {title}\n\n{body}"
+
+    if cited:
+        ordered = sorted(cited)
+        mapping = {old: new for new, old in enumerate(ordered, start=1)}
+        body = _renumber_citations(body, mapping)
+        papers_by_index = {
+            int(paper.get("index")): paper
+            for paper in papers
+            if paper.get("index") is not None
+        }
+        papers = [
+            {**papers_by_index[old], "index": mapping[old]}
+            for old in ordered
+            if old in papers_by_index
+        ]
+        evidence = [
+            {**item, "paper_index": mapping[int(item.get("paper_index") or 0)]}
+            for item in evidence
+            if int(item.get("paper_index") or 0) in mapping
+        ]
+        cited = set(mapping.values())
 
     citation_report: list[dict[str, Any]] = []
     for paper in papers:
@@ -1076,6 +2048,10 @@ async def verify_citations_node(state: dict[str, Any], run: Any, ctx: AgentConte
         warnings.append(f"已移除 {len(set(invalid_numbers))} 处无效引用编号")
     if not cited:
         warnings.append("正文中没有检测到有效引用编号，请检查综述证据覆盖情况")
+    claim_report, claim_warnings = await _verify_claim_support(
+        body, papers, evidence, ctx, model_usage
+    )
+    warnings.extend(claim_warnings)
 
     _complete(
         run,
@@ -1083,13 +2059,17 @@ async def verify_citations_node(state: dict[str, Any], run: Any, ctx: AgentConte
         "Verifier",
         "VERIFYING",
         PROGRESS["verify_end"],
-        f"引用核验完成：{len(cited)}/{len([paper for paper in papers if paper.get('index')])} 篇被引用",
+        f"引用核验完成：{len(cited)}/{len(papers)} 篇被引用",
         cited_count=len(cited),
         warnings=warnings,
     )
     return {
         "report_markdown": report_markdown,
         "citation_report": citation_report,
+        "claim_report": claim_report,
+        "ranked_papers": papers,
+        "evidence": evidence,
+        "model_usage": model_usage,
         "warnings": _merged_warnings(state, warnings),
     }
 
@@ -1133,6 +2113,9 @@ async def finalize_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> d
     _start(run, "finalize", "Finalizer", "VERIFYING", PROGRESS["finalize_start"], "保存综述与引用产物")
     papers = list(state.get("ranked_papers") or [])
     citation_report = list(state.get("citation_report") or [])
+    claim_report = list(state.get("claim_report") or [])
+    critic_report = dict(state.get("critic_report") or {})
+    outline_review = dict(state.get("outline_review") or {})
     citation_map = {int(item["index"]): item for item in citation_report if item.get("index")}
     evidence = list(state.get("evidence") or [])
 
@@ -1169,14 +2152,55 @@ async def finalize_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> d
             f"模型 token 用量超过预算（{budget['total_tokens']}/{budget['token_limit']}）"
         )
 
+    supported_claims = sum(1 for item in claim_report if item.get("supported") is True)
+    unsupported_claims = sum(1 for item in claim_report if item.get("supported") is False)
+    unverified_claims = sum(1 for item in claim_report if item.get("supported") is None)
+    quality_metrics = {
+        "query_count": len(state.get("queries") or []),
+        "candidate_paper_count": len(state.get("papers") or []),
+        "selected_paper_count": len(papers),
+        "fulltext_paper_count": sum(
+            1 for paper in papers if paper.get("evidence_level") == "fulltext"
+        ),
+        "evidence_chunk_count": len(evidence),
+        "reference_count": len(papers),
+        "claim_count": len(claim_report),
+        "supported_claim_count": supported_claims,
+        "unsupported_claim_count": unsupported_claims,
+        "unverified_claim_count": unverified_claims,
+        "claim_support_rate": (
+            supported_claims / len(claim_report) if claim_report else None
+        ),
+        "claim_escalated_count": sum(
+            1 for item in claim_report if item.get("escalated")
+        ),
+        "claim_reasoning_count": sum(
+            1 for item in claim_report if item.get("verified_by") == "reasoning"
+        ),
+        "claim_rule_count": sum(
+            1 for item in claim_report if item.get("verified_by") == "rule"
+        ),
+        "critic_issue_count": len(critic_report.get("issues") or []),
+        "critic_revised": bool(critic_report.get("revised")),
+        "critic_reviewer_tier": critic_report.get("reviewer_tier"),
+        "outline_reviewed": bool(outline_review),
+        "outline_revised": bool(outline_review.get("revised")),
+        "warning_count": len(warnings),
+    }
+
     result = {
         "schema_version": 1,
+        "task_id": run.task_id,
         "question": state.get("question"),
         "keywords": state.get("keywords") or [],
         "queries": state.get("queries") or [],
         "outline": state.get("outline") or "",
         "papers": result_papers,
         "citation_report": citation_report,
+        "claim_report": claim_report,
+        "critic_report": critic_report,
+        "outline_review": outline_review,
+        "quality_metrics": quality_metrics,
         "evidence": [
             {
                 "paper_index": item.get("paper_index"),
@@ -1192,6 +2216,7 @@ async def finalize_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> d
         "model": {
             "chat": ctx.settings.llm_chat_model,
             "reasoning": ctx.settings.llm_reasoning_model,
+            "reviewer": getattr(ctx.settings, "reviewer_llm_model", None),
             "embedding": ctx.settings.embedding_model,
             "embedding_dim": ctx.settings.embedding_dim,
             "rerank": ctx.settings.rerank_model,

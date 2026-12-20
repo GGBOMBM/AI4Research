@@ -60,6 +60,22 @@ public class TaskController {
         return taskService.getTaskView(principal.id(), id);
     }
 
+    @PostMapping("/{id}/rerun")
+    public ResponseEntity<TaskDtos.CreateTaskResponse> rerun(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable String id,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        TaskCreationOutcome outcome = taskService.rerunCancelledTask(
+                principal.id(), id, idempotencyKey);
+        if (outcome.created()) {
+            String newTaskId = outcome.response().task().id();
+            if (!taskQueue.enqueue(newTaskId)) {
+                orchestrator.startAsync(newTaskId);
+            }
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(outcome.response());
+    }
+
     @PostMapping("/{id}/confirm")
     public TaskDtos.TaskView confirmOutline(
             @AuthenticationPrincipal UserPrincipal principal,

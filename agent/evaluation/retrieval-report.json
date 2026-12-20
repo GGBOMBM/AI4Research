@@ -1,0 +1,78 @@
+{
+  "case_count": 4,
+  "mean_expected_title_recall": 0.875,
+  "results": [
+    {
+      "id": "rag-basics",
+      "question": "How does retrieval-augmented generation combine retrieval with language models?",
+      "candidate_count": 32,
+      "expected_count": 2,
+      "hits": [
+        "Retrieval-Augmented Generation for Large Language Models: A Survey"
+      ],
+      "expected_title_recall": 0.5,
+      "source_counts": {
+        "openalex": 19,
+        "crossref": 8,
+        "arxiv": 5
+      },
+      "warnings": []
+    },
+    {
+      "id": "rag-hallucination",
+      "question": "How can retrieval-augmented generation reduce hallucinations and improve factuality?",
+      "candidate_count": 46,
+      "expected_count": 2,
+      "hits": [
+        "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection",
+        "Corrective Retrieval Augmented Generation"
+      ],
+      "expected_title_recall": 1.0,
+      "source_counts": {
+        "openalex": 29,
+        "crossref": 9,
+        "arxiv": 10
+      },
+      "warnings": []
+    },
+    {
+      "id": "rag-evaluation",
+      "question": "How is retrieval-augmented generation evaluated?",
+      "candidate_count": 47,
+      "expected_count": 2,
+      "hits": [
+        "RAGAS: Automated Evaluation of Retrieval Augmented Generation",
+        "Benchmarking Large Language Models in Retrieval-Augmented Generation"
+      ],
+      "expected_title_recall": 1.0,
+      "source_counts": {
+        "openalex": 26,
+        "crossref": 15,
+        "arxiv": 10
+      },
+      "warnings": []
+    },
+    {
+      "id": "dense-retrieval",
+      "question": "How do dense retrievers improve open-domain question answering?",
+      "candidate_count": 46,
+      "expected_count": 2,
+      "hits": [
+        "Dense Passage Retrieval for Open-Domain Question Answering",
+        "ColBERTv2: Effective and Efficient Retrieval via Lightweight Late Interaction"
+      ],
+      "expected_title_recall": 1.0,
+      "source_counts": {
+        "openalex": 30,
+        "crossref": 11,
+        "arxiv": 10
+      },
+      "warnings": []
+    }
+  ],
+  "model": {
+    "embedding": "BAAI/bge-m3",
+    "rerank": "BAAI/bge-reranker-v2-m3",
+    "search_timeout_seconds": 25
+  }
+}

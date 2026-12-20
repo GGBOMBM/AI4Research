@@ -94,6 +94,19 @@ export async function retryTask(id: EntityId): Promise<Task> {
   return data
 }
 
+/** 基于已取消任务的问题、关键词和 options 创建一个全新的研究任务。 */
+export async function rerunTask(
+  id: EntityId,
+  idempotencyKey: string,
+): Promise<TaskCreateResponse> {
+  const { data } = await http.post<TaskCreateResponse>(
+    `/tasks/${encodeURIComponent(String(id))}/rerun`,
+    undefined,
+    { headers: { 'Idempotency-Key': idempotencyKey } },
+  )
+  return data
+}
+
 /** 取消任务；后端立即记录取消并返回当前 TaskView。 */
 export async function cancelTask(id: EntityId): Promise<Task> {
   const { data } = await http.post<Task>(`/tasks/${encodeURIComponent(String(id))}/cancel`)

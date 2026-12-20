@@ -1,0 +1,54 @@
+[
+  {
+    "id": "rag-basics",
+    "question": "How does retrieval-augmented generation combine retrieval with language models?",
+    "queries": [
+      "retrieval augmented generation language models",
+      "retrieval augmented generation"
+    ],
+    "keywords": ["retrieval augmented generation"],
+    "expected_titles": [
+      "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+      "Retrieval-Augmented Generation for Large Language Models: A Survey"
+    ]
+  },
+  {
+    "id": "rag-hallucination",
+    "question": "How can retrieval-augmented generation reduce hallucinations and improve factuality?",
+    "queries": [
+      "self-rag retrieval augmented generation factuality",
+      "corrective retrieval augmented generation"
+    ],
+    "keywords": ["retrieval augmented generation", "hallucination"],
+    "expected_titles": [
+      "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection",
+      "Corrective Retrieval Augmented Generation"
+    ]
+  },
+  {
+    "id": "rag-evaluation",
+    "question": "How is retrieval-augmented generation evaluated?",
+    "queries": [
+      "RAGAS automated evaluation retrieval augmented generation",
+      "retrieval augmented generation evaluation benchmark"
+    ],
+    "keywords": ["retrieval augmented generation", "evaluation"],
+    "expected_titles": [
+      "RAGAS: Automated Evaluation of Retrieval Augmented Generation",
+      "Benchmarking Large Language Models in Retrieval-Augmented Generation"
+    ]
+  },
+  {
+    "id": "dense-retrieval",
+    "question": "How do dense retrievers improve open-domain question answering?",
+    "queries": [
+      "dense passage retrieval open-domain question answering",
+      "ColBERTv2"
+    ],
+    "keywords": ["dense retrieval", "open-domain question answering"],
+    "expected_titles": [
+      "Dense Passage Retrieval for Open-Domain Question Answering",
+      "ColBERTv2: Effective and Efficient Retrieval via Lightweight Late Interaction"
+    ]
+  }
+]

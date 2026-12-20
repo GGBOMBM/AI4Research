@@ -50,6 +50,7 @@ const CODE_MESSAGES: Record<string, string> = {
   TASK_NOT_AWAITING_CONFIRM: '任务当前不在等待确认状态，请刷新任务后再试。',
   TASK_NOT_RETRYABLE: '任务没有可恢复的 Checkpoint，或当前状态不支持重试。',
   TASK_NOT_FAILED: '只有失败的任务可以重试。',
+  TASK_NOT_CANCELLED: '只有已取消的任务可以重新运行。',
   TASK_BUSY: '任务正在处理中，请稍候片刻再试。',
   AGENT_UNAVAILABLE: '智能体服务暂时不可用，请稍后重试。',
   RUN_NOT_FOUND: '任务运行记录不存在，请返回工作台重新创建研究。',

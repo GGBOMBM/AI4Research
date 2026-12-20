@@ -30,6 +30,7 @@ import {
   getTask,
   getTaskReview,
   getTaskUsage,
+  rerunTask,
   retryTask,
   streamTaskEvents,
   type TaskExportFormat,
@@ -54,6 +55,7 @@ import {
   isUnauthorizedError,
 } from '@/utils/errors'
 import { normalizeKeywords, normalizeTask } from '@/utils/format'
+import { createIdempotencyKey } from '@/utils/idempotency'
 import { isAbortError, type StreamConnectionState } from '@/utils/sse'
 import { getAgentLabel, getNodeLabel, deriveStages } from '@/utils/stages'
 import {
@@ -134,6 +136,7 @@ const outlineConfirmationSubmitted = ref(false)
 const confirmingOutline = ref(false)
 const cancellingTask = ref(false)
 const retryingTask = ref(false)
+const rerunningTask = ref(false)
 let outlineSequence = -1
 let outlineWaitTimer: number | null = null
 
@@ -160,7 +163,11 @@ const isCancelled = computed(() => task.value?.status === 'CANCELLED')
 const isAwaitingConfirm = computed(() => task.value?.status === 'AWAITING_CONFIRM')
 const isTerminal = computed(() => isTerminalStatus(task.value?.status))
 const actionInFlight = computed(
-  () => confirmingOutline.value || cancellingTask.value || retryingTask.value,
+  () =>
+    confirmingOutline.value ||
+    cancellingTask.value ||
+    retryingTask.value ||
+    rerunningTask.value,
 )
 
 const statusMeta = computed(() => getTaskStatusMeta(task.value?.status))
@@ -721,6 +728,39 @@ async function handleCancelTask(): Promise<void> {
     }
   } finally {
     if (gen === generation) cancellingTask.value = false
+  }
+}
+
+async function handleRerunTask(): Promise<void> {
+  if (actionInFlight.value) return
+  try {
+    await ElMessageBox.confirm(
+      '重新运行会使用原任务的问题、关键词和参考文献数量创建一个新任务，并消耗 1 次今日额度；原取消任务会保留。',
+      '重新运行这项研究',
+      {
+        confirmButtonText: '确认重新运行',
+        cancelButtonText: '取消',
+        type: 'info',
+        closeOnClickModal: false,
+      },
+    )
+  } catch {
+    return
+  }
+
+  const id = taskId.value
+  rerunningTask.value = true
+  try {
+    const response = await rerunTask(id, createIdempotencyKey())
+    if (response.quota) auth.setQuota(response.quota)
+    ElMessage.success('已创建新的研究任务，正在开始运行。')
+    await router.push({ name: 'task-detail', params: { id: String(response.task.id) } })
+  } catch (error) {
+    if (!isUnauthorizedError(error)) {
+      ElMessage.error(getErrorMessage(error, '重新运行任务失败，请稍后重试。'))
+    }
+  } finally {
+    rerunningTask.value = false
   }
 }
 
@@ -1453,14 +1493,23 @@ watch(taskId, () => {
         <div class="state-panel-copy">
           <p class="eyebrow">研究已取消</p>
           <h2 id="task-cancelled-title">这项研究已被取消</h2>
-          <p class="state-hint">任务没有生成正式综述。你可以返回工作台，或重新发起一项研究。</p>
+          <p class="state-hint">任务没有生成正式综述。你可以返回工作台，或按原配置重新运行一项新研究。</p>
         </div>
         <div class="state-panel-actions">
-          <el-button type="primary" @click="goNewTask">
+          <el-button
+            type="primary"
+            :loading="rerunningTask"
+            :disabled="actionInFlight && !rerunningTask"
+            @click="handleRerunTask"
+          >
+            <el-icon aria-hidden="true"><Refresh /></el-icon>
+            <span>{{ rerunningTask ? '正在重新运行…' : '重新运行' }}</span>
+          </el-button>
+          <el-button :disabled="actionInFlight" @click="goNewTask">
             <el-icon aria-hidden="true"><Plus /></el-icon>
             <span>新建研究</span>
           </el-button>
-          <el-button @click="goDashboard">返回工作台</el-button>
+          <el-button :disabled="actionInFlight" @click="goDashboard">返回工作台</el-button>
         </div>
       </section>
 

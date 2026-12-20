@@ -31,10 +31,13 @@ class ResearchState(TypedDict, total=False):
     fulltexts: dict[str, str]
     evidence: list[dict[str, Any]]
     outline: str
+    outline_review: dict[str, Any]
     warnings: list[str]
     report_body: str
     report_markdown: str
     citation_report: list[dict[str, Any]]
+    claim_report: list[dict[str, Any]]
+    critic_report: dict[str, Any]
     artifacts: list[dict[str, Any]]
     model_usage: dict[str, Any]
 

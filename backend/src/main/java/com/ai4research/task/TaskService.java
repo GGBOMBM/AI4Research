@@ -99,6 +99,22 @@ public class TaskService {
         return new TaskCreationOutcome(new TaskDtos.CreateTaskResponse(toView(task, run), quotaService.snapshot(userId)), true);
     }
 
+    @Transactional
+    public TaskCreationOutcome rerunCancelledTask(Long userId, String sourceTaskId, String idempotencyKey) {
+        ResearchTask source = getOwnedTask(userId, sourceTaskId);
+        if (source.getStatus() != TaskStatus.CANCELLED) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "TASK_NOT_CANCELLED",
+                    "只有已取消的任务可以重新运行");
+        }
+        TaskDtos.CreateTaskRequest request = new TaskDtos.CreateTaskRequest(
+                source.getQuestion(),
+                parseKeywords(source.getKeywordsJson()),
+                parseOptions(source.getOptionsJson()));
+        return createTask(userId, request, idempotencyKey);
+    }
+
     @Transactional(readOnly = true)
     public PageResponse<TaskDtos.TaskView> listTasks(Long userId, int page, int size) {
         int safePage = Math.max(0, page);
@@ -158,6 +174,20 @@ public class TaskService {
             return values == null ? List.of() : values;
         } catch (Exception ex) {
             return List.of();
+        }
+    }
+
+    private Map<String, Object> parseOptions(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> values = objectMapper.readValue(
+                    json,
+                    new TypeReference<Map<String, Object>>() {});
+            return values == null ? Map.of() : values;
+        } catch (Exception ex) {
+            return Map.of();
         }
     }
 

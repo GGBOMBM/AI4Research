@@ -13,6 +13,7 @@ from .nodes import (
     outline_node,
     query_expand_node,
     retrieve_evidence_node,
+    retrieve_section_evidence_node,
     search_node,
     verify_citations_node,
     write_node,
@@ -30,6 +31,7 @@ class ResearchState(TypedDict, total=False):
     notes: list[dict[str, Any]]
     fulltexts: dict[str, str]
     evidence: list[dict[str, Any]]
+    section_evidence: dict[str, list[dict[str, Any]]]
     outline: str
     outline_review: dict[str, Any]
     warnings: list[str]
@@ -67,6 +69,9 @@ def build_graph(run: Any, ctx: AgentContext, checkpointer: Any = None):
     async def node_confirm_outline(state: ResearchState) -> dict[str, Any]:
         return await confirm_outline_node(state, run, ctx)
 
+    async def node_section_retrieve(state: ResearchState) -> dict[str, Any]:
+        return await retrieve_section_evidence_node(state, run, ctx)
+
     async def node_write(state: ResearchState) -> dict[str, Any]:
         return await write_node(state, run, ctx)
 
@@ -85,6 +90,7 @@ def build_graph(run: Any, ctx: AgentContext, checkpointer: Any = None):
     graph.add_node("retrieve_evidence", node_retrieve)
     graph.add_node("outline", node_outline)
     graph.add_node("confirm_outline", node_confirm_outline)
+    graph.add_node("retrieve_section_evidence", node_section_retrieve)
     graph.add_node("write", node_write)
     graph.add_node("verify_citations", node_verify)
     graph.add_node("finalize", node_finalize)
@@ -97,7 +103,8 @@ def build_graph(run: Any, ctx: AgentContext, checkpointer: Any = None):
     graph.add_edge("extract_notes", "retrieve_evidence")
     graph.add_edge("retrieve_evidence", "outline")
     graph.add_edge("outline", "confirm_outline")
-    graph.add_edge("confirm_outline", "write")
+    graph.add_edge("confirm_outline", "retrieve_section_evidence")
+    graph.add_edge("retrieve_section_evidence", "write")
     graph.add_edge("write", "verify_citations")
     graph.add_edge("verify_citations", "finalize")
     graph.add_edge("finalize", END)

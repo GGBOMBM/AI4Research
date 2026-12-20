@@ -88,11 +88,20 @@ class Settings:
         self.agent_internal_token = _env("AGENT_INTERNAL_TOKEN")
         self.agent_max_concurrent_runs = max(1, _int_env("AGENT_MAX_CONCURRENT_RUNS", 2))
         self.agent_max_papers = max(2, _int_env("AGENT_MAX_PAPERS", 6))
-        self.agent_max_queries = max(1, _int_env("AGENT_MAX_QUERIES", 3))
+        self.agent_max_queries = max(1, min(10, _int_env("AGENT_MAX_QUERIES", 6)))
         self.agent_max_chunks_per_paper = max(1, _int_env("AGENT_MAX_CHUNKS_PER_PAPER", 2))
         self.agent_max_fulltext_papers = max(0, _int_env("AGENT_MAX_FULLTEXT_PAPERS", 2))
         self.agent_fulltext_candidate_papers = max(
             1, _int_env("AGENT_FULLTEXT_CANDIDATE_PAPERS", 4)
+        )
+        self.agent_citation_expansion_enabled = _bool_env(
+            "AGENT_CITATION_EXPANSION_ENABLED", True
+        )
+        self.agent_citation_seed_limit = max(
+            1, min(5, _int_env("AGENT_CITATION_SEED_LIMIT", 2))
+        )
+        self.agent_citation_results_per_seed = max(
+            1, min(20, _int_env("AGENT_CITATION_RESULTS_PER_SEED", 5))
         )
         self.agent_fulltext_chunks_per_paper = max(1, _int_env("AGENT_FULLTEXT_CHUNKS_PER_PAPER", 3))
         self.agent_evidence_candidates = max(
@@ -178,6 +187,12 @@ class Settings:
         self.agent_section_evidence = max(
             2, min(50, _int_env("AGENT_SECTION_EVIDENCE", 8))
         )
+        self.agent_section_retrieval_enabled = _bool_env(
+            "AGENT_SECTION_RETRIEVAL_ENABLED", True
+        )
+        self.agent_section_retrieval_candidates = max(
+            4, min(50, _int_env("AGENT_SECTION_RETRIEVAL_CANDIDATES", 12))
+        )
         self.agent_section_concurrency = max(
             1, min(6, _int_env("AGENT_SECTION_CONCURRENCY", 2))
         )
@@ -202,8 +217,8 @@ class Settings:
         self.redis_password = _env("REDIS_PASSWORD")
         self.redis_db = _int_env("REDIS_DB", 0)
         self.agent_schema_version = 1
-        self.graph_version = "phase1-v3"
-        self.prompt_version = "phase1-2026-12-18-outline"
+        self.graph_version = "phase1-v4"
+        self.prompt_version = "phase1-2026-12-20-rag"
 
         self.chat_timeout_seconds = 180
         self.reviewer_llm_timeout_seconds = max(

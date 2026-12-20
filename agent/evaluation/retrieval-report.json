@@ -1,27 +1,31 @@
 {
   "case_count": 4,
-  "mean_expected_title_recall": 0.875,
+  "mean_expected_title_recall": 1.0,
   "results": [
     {
       "id": "rag-basics",
       "question": "How does retrieval-augmented generation combine retrieval with language models?",
-      "candidate_count": 32,
+      "candidate_count": 89,
       "expected_count": 2,
       "hits": [
+        "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
         "Retrieval-Augmented Generation for Large Language Models: A Survey"
       ],
-      "expected_title_recall": 0.5,
+      "expected_title_recall": 1.0,
       "source_counts": {
-        "openalex": 19,
-        "crossref": 8,
-        "arxiv": 5
+        "openalex": 56,
+        "crossref": 19,
+        "arxiv": 6,
+        "semantic_scholar": 10
       },
-      "warnings": []
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
     },
     {
       "id": "rag-hallucination",
       "question": "How can retrieval-augmented generation reduce hallucinations and improve factuality?",
-      "candidate_count": 46,
+      "candidate_count": 93,
       "expected_count": 2,
       "hits": [
         "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection",
@@ -29,16 +33,18 @@
       ],
       "expected_title_recall": 1.0,
       "source_counts": {
-        "openalex": 29,
-        "crossref": 9,
-        "arxiv": 10
+        "openalex": 59,
+        "crossref": 26,
+        "arxiv": 15
       },
-      "warnings": []
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
     },
     {
       "id": "rag-evaluation",
       "question": "How is retrieval-augmented generation evaluated?",
-      "candidate_count": 47,
+      "candidate_count": 86,
       "expected_count": 2,
       "hits": [
         "RAGAS: Automated Evaluation of Retrieval Augmented Generation",
@@ -46,16 +52,18 @@
       ],
       "expected_title_recall": 1.0,
       "source_counts": {
-        "openalex": 26,
-        "crossref": 15,
+        "openalex": 57,
+        "crossref": 26,
         "arxiv": 10
       },
-      "warnings": []
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
     },
     {
       "id": "dense-retrieval",
       "question": "How do dense retrievers improve open-domain question answering?",
-      "candidate_count": 46,
+      "candidate_count": 89,
       "expected_count": 2,
       "hits": [
         "Dense Passage Retrieval for Open-Domain Question Answering",
@@ -63,11 +71,13 @@
       ],
       "expected_title_recall": 1.0,
       "source_counts": {
-        "openalex": 30,
-        "crossref": 11,
-        "arxiv": 10
+        "openalex": 55,
+        "crossref": 26,
+        "arxiv": 15
       },
-      "warnings": []
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
     }
   ],
   "model": {

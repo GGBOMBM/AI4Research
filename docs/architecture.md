@@ -1,6 +1,6 @@
 # AI4Research 整体架构设计
 
-> 版本：v0.17（Token 成本优化实验与两级 Reviewer）  
+> 版本：v0.18（RAG 查询规划、引用图扩展与章节级检索）  
 > 日期：2026-12-19  
 > 配套文件：[架构图 PNG](architecture.png)、[`.env.example`](../.env.example)、[项目 README](../README.md)。本地探测/生成脚本位于 `scripts/`，该目录已加入 `.gitignore`，不随仓库分发。
 
@@ -154,7 +154,7 @@ AI4Research 的目标：用户输入关键词或研究问题，系统自动完�
 - **Claim-level 引用支撑**：`verify_citations` 抽取带引用的句子，为每条 claim 拼接引用论文摘要与召回证据，调用 Reviewer 判断是否支持，结果写入 `claim_report`；不支持的 claim 产生 warning，不静默删除正文。
 - **质量指标与离线基准**：`result.json` 新增 `quality_metrics`（查询/候选/入选/全文/证据/参考文献/claim/critic/大纲/warning 指标）；`agent/evaluation/` 提供检索基准、结果聚合脚本与说明。
 - **无人工大纲模式**：`AGENT_AUTO_CONFIRM_OUTLINE=true` 时由 Reviewer 自动审稿，不通过则 Writer 修订一次；默认关闭，保留前端人工确认。当前任务是否自动确认仍由 Agent 环境配置决定。
-- **验证**：Agent 单测 39 项、Java 单测 19 项通过。检索基准 4 个 RAG/IR 问题当前期望标题平均召回 0.875（3/4 个问题全中，RAG 基础论文问题 0.50）；该指标作为后续改动基线，详见 `agent/evaluation/README.md`。
+- **验证**：Agent 单测 41 项、Java 单测 19 项通过。检索基准 4 个 RAG/IR 问题使用 planner-style 6 查询版本时期望标题平均召回 1.00（旧 2 查询版本为 0.875）；该指标作为后续改动基线，详见 `agent/evaluation/README.md`。
 
 ### 2.12 A/B 驱动的第二轮优化（v0.16）
 
@@ -172,6 +172,13 @@ AI4Research 的目标：用户输入关键词或研究问题，系统自动完�
 - **Critic 修订级别**：曾测试仅 high 问题触发修订，A/B 样本中质量下降，已恢复 high/medium 修订。
 - **最终 A/B**（n=2）：claim 核验 token 34,184/34,714 → 21,070/20,684（约 -39%）；但总 token 95,730 vs 上一轮 96,307，基本持平，主写作与上游 prompt 计数波动抵消了收益；Claim 支持率 67.95% vs Baseline 68.33%，Critic 0.75 vs 0.79，报告词数 1,197.5 vs 5,375。报告生成代码与上一轮相同，质量差异主要来自模型大纲/篇幅波动，样本不足以判定稳定影响。
 - 详细过程与量化数据见 [Token 优化报告](ab-token-optimization-2026-12-20.md)。
+
+### 2.14 RAG 查询规划、引用图与章节级检索（v0.18）
+
+- **查询规划**：`AGENT_MAX_QUERIES` 默认从 3 提高到 6；Query expansion prompt 要求覆盖概念、方法、评测、局限和应用等不同检索意图，并补充常见缩写/同义词。SearchService 去掉了固定 3 条查询的硬上限，arXiv 查询可由关键词和生成查询组合为最多 4 条。
+- **引用图扩展**：初始检索后按引用量选择最多 2 篇种子论文，调用 Semantic Scholar Graph API 获取各最多 5 条 references 和 citations，规范化后合并去重。`SEMANTIC_SCHOLAR_API_KEY` 可选；部分请求失败仅记 warning。论文归一化新增 `citation_count` 字段。
+- **章节级检索**：新增 `retrieve_section_evidence` 节点，位于 `confirm_outline` 与 `write` 之间；解析大纲二级章节，对每个章节标题和要点分别做 Embedding + Milvus 检索，并与 BM25 结果 RRF 融合，至多返回 `AGENT_SECTION_EVIDENCE` 条章节证据。章节写作优先使用章节证据，若不足则回退全局证据。
+- **验证**：4 个 RAG/IR 问题的 6 查询 planner-style 检索基准期望标题召回为 1.00（旧 2 查询版本 0.875）；一次真实任务生成 6 条扩展查询、30 篇候选、2 篇全文、6 条全局证据，并为 5 个章节补充章节证据（`section_retrieved_count=5`）。Semantic Scholar 引用图扩展在该次任务中部分失败但有结果返回。
 
 ## 3. 总体架构
 
@@ -593,7 +600,7 @@ v0.9 新增配置：`AGENT_CHECKPOINT_BACKEND`（`sqlite` / `postgres`）、`AGE
 - **2026-12-18 v0.7 实测**：Redis Stream 任务队列消费确认；两个后端实例（8080 / 8081）共享 Redis，8080 上取消的任务事件被 8081 的 SSE 收到；真实任务在 WRITING 阶段终止 Agent 后，重启自动从 Checkpoint 恢复并完成，Java 重新连接；合成任务验证 Java 恢复扫描；LangGraph `ainvoke(None)` 与节点自动重试单测通过。`model_usage` 自动写入 6 条（Chat / Embedding / Rerank），用量 API 与页面显示 31,125 / 200,000 tokens；导出缓存 MISS → HIT；扫描 PDF 的 Tesseract OCR 抽取通过；SMTP 测试完成注册验证、忘记密码、重置密码与管理员直接重置；前端浏览器 smoke 覆盖账号安全页面与用量面板；Agent unittest 11 项通过。
 - **2026-12-19 v0.8 实测**：真实任务在 WRITING 阶段停止 Agent，Java 将任务判为 `FAILED` 后重启 Agent 并调用 `POST /api/tasks/{id}/retry`，Agent 重新挂接 RUNNING run，任务经 `RETRYING` 最终完成；浏览器失败页“从失败处重试”按钮、确认弹窗、SSE 重连与最终综述展示通过，浏览器无控制台错误。合成 `run.retried` 事件验证 `TaskSseService` 从 Last-Event-ID 0 重放时过滤旧 `run.failed`；FAILED run 的 Checkpoint 重试与缺失 Checkpoint 拒绝逻辑有 Agent 单测。GROBID 0.9.1-crf 容器实测：arXiv PDF 抽取 28,304 字符，识别 Abstract / Introduction / Background / Results / Conclusion 章节，完整 `fetch_text` 路径确认优先使用 GROBID；Agent unittest 16 项、Java unittest 7 项通过。
 - **2026-12-19 v0.9 实测**：两个使用不同本地数据目录的 Agent 实例共享 Postgres Checkpointer 与 Redis 运行快照；A 创建 run 到 AWAITING_CONFIRM 后 B 能读取同一状态，A 确认并进入 WRITING 后终止，B 在心跳扫描中等待 advisory lock 释放后自动从同一 `thread_id` 续跑至 COMPLETED，Postgres 中该 run 有 13 条 Checkpoint 记录。验证了 Windows SelectorEventLoop 启动器、无本地文件共享的运行快照、跨实例事件/状态读取与唯一执行者约束。共享测试 run 随后从 Redis / Postgres / MinIO / Milvus 清理。
-- **2026-12-19 v0.9 解析沙箱实测**：`ai4research-pdf-parser:local` 镜像构建成功；3 页样例 PDF 经无网络、只读、cap drop、内存/PID 限额、非 root UID 的容器解析出 8,930 字符；命令带 `ai4r.user_id` / `ai4r.task_id` 标签。单元测试覆盖容器参数与失败处理。当前 Windows Docker Desktop 下单次容器启动耗时有明显波动（数十秒），默认关闭；GROBID 仍是默认推荐的结构化解析路径。最终 Agent unittest 39 项、Java unittest 19 项通过。
+- **2026-12-19 v0.9 解析沙箱实测**：`ai4research-pdf-parser:local` 镜像构建成功；3 页样例 PDF 经无网络、只读、cap drop、内存/PID 限额、非 root UID 的容器解析出 8,930 字符；命令带 `ai4r.user_id` / `ai4r.task_id` 标签。单元测试覆盖容器参数与失败处理。当前 Windows Docker Desktop 下单次容器启动耗时有明显波动（数十秒），默认关闭；GROBID 仍是默认推荐的结构化解析路径。最终 Agent unittest 41 项、Java unittest 19 项通过。
 - **2026-12-19 v0.10 OCR 沙箱实测**：镜像加入 Poppler 与 Tesseract 英文数据（184 MB）；图像型扫描 PDF 在无网络/只读/非 root 容器中通过 OCR 提取 642 字符，完整 `PdfTextService.fetch_text` 路径返回 642 字符；单元测试覆盖 OCR 参数传递。当前 Windows Docker Desktop 下单次容器启动耗时有波动，默认关闭。
 - **2026-12-19 v0.11 per-user 容器池实测**：同一用户的连续两次解析使用同一容器，耗时 2.19s 与 0.13s，结果一致；同一容器随后完成图像型 PDF OCR（1.73s，642 字符），测试结束容器被回收。帧协议单元测试覆盖错误响应后继续处理下一请求。
 - **2026-12-19 v0.11 Java cancel/retry 实测**：双 Agent 测试后端在 WRITING 阶段取消任务，Java 成功路由到持有 run 的 Agent，任务变为 CANCELLED；另建任务后停止两个有效 Agent，以不可用 LLM 地址启动故障 Agent，任务真实进入 FAILED（模型服务暂时不可用），重启两个有效 Agent 后调用 retry，从共享 Checkpoint 恢复并 COMPLETED（综述 41,508 字符）。MinerU 因本机无安装、无镜像且无 GPU，仅完成可行性评估，未接入未验证路径。
@@ -623,7 +630,7 @@ v0.9 新增配置：`AGENT_CHECKPOINT_BACKEND`（`sqlite` / `postgres`）、`AGE
 | 4 | 并行 Reader、Critic、多 Agent Supervisor | 同一任务耗时与质量对比；成本可控 |
 | 5 | 观测、评测、配额与生产发布 | 回归集、审计、限流、备份、监控 |
 
-> v0.17 已落地阶段 1 的完整单任务链路、阶段 2 的 GROBID / 章节 / 可选 OCR 能力、可选 per-task 与 per-user PDF/OCR 解析沙箱、人工确认 / 持久化、多实例任务队列与 SSE、崩溃恢复与节点重试、失败任务手动重试、已取消任务重新运行、单任务参考文献数量、管理员每日额度重置、Agent 多查询混合召回 / MMR / 分章节写作 / critic / claim-level 引用核验 / 独立 Reviewer、多引用 claim 来源补齐 / 全文候选重试 / 更严格章节证据约束、Fast Reviewer 两级模型与规则 claim 预筛、离线质量基准与 A/B 验证、可选共享 Checkpoint / 多实例 Agent 恢复、Java 多 Agent 地址与事件流/取消/重试故障转移、模型用量表 / 预算 / 页面、导出缓存 / 模板、邮箱验证 / 密码重置与管理端重置。仍未实现：MinerU 等更深解析、完整的通用团队权限与按用户成本预算。
+> v0.18 已落地阶段 1 的完整单任务链路、阶段 2 的 GROBID / 章节 / 可选 OCR 能力、可选 per-task 与 per-user PDF/OCR 解析沙箱、人工确认 / 持久化、多实例任务队列与 SSE、崩溃恢复与节点重试、失败任务手动重试、已取消任务重新运行、单任务参考文献数量、管理员每日额度重置、Agent 多查询混合召回 / MMR / 分章节写作 / critic / claim-level 引用核验 / 独立 Reviewer、多引用 claim 来源补齐 / 全文候选重试 / 更严格章节证据约束、6 查询规划 / Semantic Scholar 引用图扩展 / 章节级证据检索、Fast Reviewer 两级模型与规则 claim 预筛、离线质量基准与 A/B 验证、可选共享 Checkpoint / 多实例 Agent 恢复、Java 多 Agent 地址与事件流/取消/重试故障转移、模型用量表 / 预算 / 页面、导出缓存 / 模板、邮箱验证 / 密码重置与管理端重置。仍未实现：MinerU 等更深解析、完整的通用团队权限与按用户成本预算。
 
 ## 13. 待确认事项
 
@@ -658,3 +665,4 @@ v0.9 新增配置：`AGENT_CHECKPOINT_BACKEND`（`sqlite` / `postgres`）、`AGE
 | v0.15 | 2026-12-19 | Agent RAG 质量优化：多查询混合检索、chunk rerank、MMR、分章节写作与 critic、独立 Reviewer、claim-level 引用支撑、仅引用参考文献、质量指标与离线基准 |
 | v0.16 | 2026-12-19 | 基于 A/B 继续优化：多引用 claim 来源补齐、claim 上下文保留、全文候选重试、更严格章节证据约束、`claim_support_rate` 指标与 Reviewer reasoning 兼容配置 |
 | v0.17 | 2026-12-20 | Token 优化实验：Fast Reviewer 两级模型（默认关闭）、规则 claim 预筛、critic 修订级别测试、claim 阶段 token 约 -39% 的量化记录 |
+| v0.18 | 2026-12-20 | RAG 优化：6 条查询规划、Semantic Scholar 引用图一跳扩展、大纲后章节级证据检索、扩展检索基准与真实任务验证 |

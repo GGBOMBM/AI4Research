@@ -1,0 +1,87 @@
+{
+  "case_count": 4,
+  "mean_expected_title_recall": 0.875,
+  "results": [
+    {
+      "id": "rag-basics",
+      "question": "How does retrieval-augmented generation combine retrieval with language models?",
+      "candidate_count": 33,
+      "expected_count": 2,
+      "hits": [
+        "Retrieval-Augmented Generation for Large Language Models: A Survey"
+      ],
+      "expected_title_recall": 0.5,
+      "source_counts": {
+        "openalex": 19,
+        "crossref": 8,
+        "arxiv": 6
+      },
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
+    },
+    {
+      "id": "rag-hallucination",
+      "question": "How can retrieval-augmented generation reduce hallucinations and improve factuality?",
+      "candidate_count": 76,
+      "expected_count": 2,
+      "hits": [
+        "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection",
+        "Corrective Retrieval Augmented Generation"
+      ],
+      "expected_title_recall": 1.0,
+      "source_counts": {
+        "openalex": 39,
+        "crossref": 14,
+        "arxiv": 15,
+        "semantic_scholar": 10
+      },
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
+    },
+    {
+      "id": "rag-evaluation",
+      "question": "How is retrieval-augmented generation evaluated?",
+      "candidate_count": 62,
+      "expected_count": 2,
+      "hits": [
+        "RAGAS: Automated Evaluation of Retrieval Augmented Generation",
+        "Benchmarking Large Language Models in Retrieval-Augmented Generation"
+      ],
+      "expected_title_recall": 1.0,
+      "source_counts": {
+        "openalex": 36,
+        "crossref": 20,
+        "arxiv": 10
+      },
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
+    },
+    {
+      "id": "dense-retrieval",
+      "question": "How do dense retrievers improve open-domain question answering?",
+      "candidate_count": 63,
+      "expected_count": 2,
+      "hits": [
+        "Dense Passage Retrieval for Open-Domain Question Answering",
+        "ColBERTv2: Effective and Efficient Retrieval via Lightweight Late Interaction"
+      ],
+      "expected_title_recall": 1.0,
+      "source_counts": {
+        "openalex": 38,
+        "crossref": 16,
+        "arxiv": 15
+      },
+      "warnings": [
+        "Semantic Scholar 引用图扩展部分失败，已使用其余结果"
+      ]
+    }
+  ],
+  "model": {
+    "embedding": "BAAI/bge-m3",
+    "rerank": "BAAI/bge-reranker-v2-m3",
+    "search_timeout_seconds": 25
+  }
+}

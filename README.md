@@ -34,6 +34,7 @@ AI4Research 是一个面向科研文献的 AI 研究助手：用户输入研究�
 - [x] 邮箱验证、找回密码、管理员直接重置密码
 - [x] 管理员每日额度重置：可在用户管理中重置任意用户当天的已用次数，历史记录和其他日期不受影响
 - [x] Agent RAG 质量优化：多查询证据召回、BM25 + 向量混合检索、chunk rerank、MMR 多样性、按章节写作与 critic 修订
+- [x] RAG 召回增强：6 条查询规划、Semantic Scholar 引用图一跳扩展、大纲后章节级证据检索
 - [x] 引用与评审质量：仅输出正文实际引用的参考文献、claim-level 引用支撑核验、独立 Reviewer 模型、任务质量指标与离线检索基准
 - [x] Token 成本优化：可选 Fast Reviewer 两级接口（当前中转站默认关闭）、claim 规则预筛、按阶段 token 统计与 A/B 实验记录
 - [x] 共享 Checkpoint / 多 Agent 实例：Postgres Checkpointer + Redis 运行快照 + Postgres advisory lock，跨实例故障转移已联调
@@ -162,7 +163,8 @@ pnpm dev
 - 导出使用后端配置项 `PANDOC_PATH`、`PANDOC_PDF_ENGINE`、`PANDOC_CJK_FONT`、`PANDOC_TIMEOUT_SECONDS`；本机默认指向 `D:/anaconda/Scripts/pandoc.exe` 与 `xelatex`。修改后需重启后端。`PANDOC_DOCX_REFERENCE_DOC`、`PANDOC_PDF_HEADER_INCLUDE`、`PANDOC_PDF_TEMPLATE` 支持自定义模板；修改模板内容后递增 `EXPORT_CACHE_VERSION` 可使导出缓存失效。
 - 全文抓取使用 Agent 配置项 `AGENT_MAX_FULLTEXT_PAPERS`、`AGENT_FULLTEXT_CANDIDATE_PAPERS`、`AGENT_FULLTEXT_CHUNKS_PER_PAPER`、`AGENT_FULLTEXT_MAX_PAGES`、`AGENT_FULLTEXT_MAX_BYTES`、`AGENT_FULLTEXT_MAX_CHARS` 与 `AGENT_FULLTEXT_TIMEOUT_SECONDS`。修改后需重启 Agent。抽取文本会识别常见论文章节标题，证据 `section` 形如 `fulltext:methods`；原文未识别出章节时回退 `fulltext`。`AGENT_FULLTEXT_CANDIDATE_PAPERS` 控制最多尝试的候选 PDF 数，某个 PDF 失败后会继续尝试后续候选。
 - 参考文献/入选论文默认数量由 `AGENT_MAX_PAPERS` 控制（默认 6）；新建任务可输入 2–200 的整数并写入该任务的 `options.reference_count`，只影响当前任务，未填写时使用全局默认值。目标数量较大时 Agent 会扩大各检索源的候选结果数和去重/排序上限；实际参考文献数仍可能少于上限（检索结果不足、去重后较少或上游接口限流）。数量越大，检索和写作耗时、token 消耗也会明显增加。
-- 证据召回使用 `AGENT_EVIDENCE_CANDIDATES`（默认 24）、`AGENT_EVIDENCE_RERANK_TOP_N`（默认 12）、`AGENT_EVIDENCE_TOP_K`（默认 8）与 `AGENT_EVIDENCE_MMR_LAMBDA`（默认 0.7）：对问题、关键词和前几条扩展检索式分别做向量召回，与 BM25 词法结果融合，再经过 chunk rerank 和 MMR。修改后需重启 Agent。
+- 检索与引用图扩展：`AGENT_MAX_QUERIES`（默认 6）、`AGENT_CITATION_EXPANSION_ENABLED`、`AGENT_CITATION_SEED_LIMIT`、`AGENT_CITATION_RESULTS_PER_SEED`；章节级证据检索使用 `AGENT_SECTION_RETRIEVAL_ENABLED` 与 `AGENT_SECTION_RETRIEVAL_CANDIDATES`。Semantic Scholar 的 `SEMANTIC_SCHOLAR_API_KEY` 可选，未配置时使用公开接口并可能部分失败。
+- 证据召回使用 `AGENT_EVIDENCE_CANDIDATES`（默认 24）、`AGENT_EVIDENCE_RERANK_TOP_N`（默认 12）、`AGENT_EVIDENCE_TOP_K`（默认 8）与 `AGENT_EVIDENCE_MMR_LAMBDA`（默认 0.7）：对问题、关键词和扩展检索式分别做向量召回，与 BM25 词法结果融合，再经过 chunk rerank 和 MMR；大纲确认后再按章节执行一轮章节级检索。修改后需重启 Agent。
 - 分章节写作使用 `AGENT_SECTION_WRITING_ENABLED`、`AGENT_MAX_WRITE_SECTIONS`、`AGENT_SECTION_SOURCE_PAPERS`、`AGENT_SECTION_EVIDENCE`、`AGENT_SECTION_CONCURRENCY` 与 `AGENT_CRITIC_ENABLED`；大纲超过最大章节数时自动回退整篇写作。critic 修订使用 Reviewer 模型审稿、Writer 模型局部修订。
 - 引用与评审配置：`REVIEWER_LLM_BASE_URL` / `REVIEWER_LLM_API_KEY` / `REVIEWER_LLM_MODEL`（未配置时复用 `LLM_*`）、`REVIEWER_LLM_TIMEOUT_SECONDS`、`REVIEWER_LLM_MAX_TOKENS`、`AGENT_CLAIM_VERIFICATION_ENABLED`、`AGENT_CLAIM_VERIFICATION_MAX_CLAIMS`、`AGENT_CLAIM_ESCALATION_CONFIDENCE`、`AGENT_CLAIM_PREFILTER_*`、`AGENT_FAST_REVIEWER_ENABLED`、`FAST_REVIEWER_LLM_*`。当前实现只把正文实际引用的文献写入参考文献列表，并在 `result.json` 中写入 `claim_report`、`critic_report`、`outline_review` 与 `quality_metrics`；`quality_metrics` 包含 `claim_support_rate`、`claim_escalated_count`、`claim_rule_count`。如果 Reviewer 使用带 reasoning 的模型，需要把 `REVIEWER_LLM_MAX_TOKENS` 调高，否则可能只返回 `reasoning_content` 而最终 JSON 为空；本地按当前模型配置为 32000，代码默认值为 16000。Fast tier 默认关闭：部分中转站会对快速模型注入额外隐藏 prompt，上线前需先测成本。
 - 无人工大纲确认：设置 `AGENT_AUTO_CONFIRM_OUTLINE=true` 后，大纲由 Reviewer 模型自动审稿；不通过时由 Writer 模型修订一次，仍按自动流程继续。默认仍为 `false`，保留人工确认与前端编辑。
@@ -215,13 +217,13 @@ Agent 的主流程现在是带人工确认与持久化暂停的 LangGraph 状态
 
 ```text
 query_expand → search → dedupe_rank → fetch_fulltext → extract_notes → retrieve_evidence
-  → outline → confirm_outline (interrupt) → write → verify_citations → finalize
+  → outline → confirm_outline (interrupt) → retrieve_section_evidence → write → verify_citations → finalize
 ```
 
-- **检索**：OpenAlex、arXiv、Crossref 三个适配器；单个来源失败记录警告并继续，不中断任务。
+- **检索**：OpenAlex、arXiv、Crossref 三个适配器；Query expansion 默认生成最多 6 条查询，覆盖概念、方法、评测、局限和应用，可配置 `AGENT_MAX_QUERIES`。搜索结果会以引用量较高的种子论文调用 Semantic Scholar Graph API 做 references / citations 一跳扩展，再统一去重；单个来源或引用图请求失败记录警告并继续，不中断任务。
 - **排序**：去重后用 BGE Rerank 选出重点论文；Rerank 不可用时会按检索顺序降级。
 - **全文**：对选中文献中的直接开放获取 PDF 抓取正文（默认最多 2 篇、30 页、8 万字、20MB）。配置 `AGENT_GROBID_URL` 时优先调用 GROBID，解析 TEI 的摘要、章节段落与图表标题并渲染为带章节标题的文本；未配置或解析失败时用 `pypdf` 抽取并按 Abstract / Introduction / Methods / Results / Discussion 等章节标题标注片段；扫描件可选用 Tesseract OCR（需 `pdftoppm`）。没有 PDF、解析失败或 OCR 不可用时回退使用摘要并记录 warning。
-- **证据**：摘要或全文片段经 BGE Embedding 写入 Milvus；证据召回对问题、关键词和前几条扩展检索式分别做向量检索，与 BM25 词法结果 RRF 融合，再经过 chunk rerank 与 MMR；检索失败时回退到本地片段。`result.json` 的记录包含 `evidence_level`（`fulltext` / `abstract`）、`fulltext_chars` 和证据片段所属 `section`（如 `fulltext:methods`）。
+- **证据**：摘要或全文片段经 BGE Embedding 写入 Milvus；证据召回对问题、关键词和扩展检索式分别做向量检索，与 BM25 词法结果 RRF 融合，再经过 chunk rerank 与 MMR；检索失败时回退到本地片段。大纲确认后新增 `retrieve_section_evidence`，按二级章节标题和要点再次检索章节级证据，供对应章节写作使用。`result.json` 的记录包含 `evidence_level`（`fulltext` / `abstract`）、`fulltext_chars` 和证据片段所属 `section`（如 `fulltext:methods`）。
 - **大纲确认**：`outline` 生成可编辑 Markdown 大纲；`confirm_outline` 默认使用 LangGraph `interrupt()` 暂停。Java 把任务状态置为 `AWAITING_CONFIRM`，浏览器可编辑大纲后提交确认，也可取消。设置 `AGENT_AUTO_CONFIRM_OUTLINE=true` 时改由 Reviewer 模型自动审稿/确认，不暂停任务。
 - **Checkpoint 与恢复**：默认每个 run 使用 LangGraph `AsyncSqliteSaver`，运行元数据与事件每次事件后写入 `agent/.data/runs/{run_id}.json`。启用共享模式后使用 `AsyncPostgresSaver`，运行快照写入 Redis，执行权由 Postgres advisory lock 分配；`AGENT_RECOVERY_SCAN_SECONDS` 周期扫描可从其他实例恢复 RUNNING / PENDING run。节点异常在预算允许时自动从 Checkpoint 重试（`AGENT_AUTO_RETRIES`），Java 事件流断线后自动重连，恢复扫描会重新挂接长时间无进展的非终态任务。自动重试耗尽后仍为 FAILED 的任务可通过前端“从失败处重试”或 `POST /api/tasks/{id}/retry` 手动从 Checkpoint 续跑；没有 Checkpoint 或 Agent 运行已终结的失败任务需重新发起。
 - **失败任务重试**：Java 先调用 Agent `/internal/runs/{run_id}/retry`，再以 `RETRYING` 状态重新挂接事件流；Agent 会追加 `run.retried` 审计事件（不重置事件序号），随后从 Checkpoint 恢复。若 Java 之前因事件流中断把任务判为 FAILED、而 Agent 仍在运行，重试只重新挂接该 run，不会重复启动。SSE 在重试后会过滤 `run.retried` 之前的旧终态事件，避免重连立即关闭。重试不会再次扣减每日配额。
@@ -395,7 +397,7 @@ RERANK_MODEL=BAAI/bge-reranker-v2-m3
 - Redis 队列与多实例 SSE：直接向 Stream 入队后 worker 消费并确认；两个后端实例（8080 / 8081）共享 Redis 时，8080 上取消的任务事件在 8081 的 SSE 连接收到并关闭流。
 - 恢复专项：真实任务经过 Redis 队列、大纲确认进入 WRITING 后终止 Agent，重启 Agent 后自动从 Checkpoint 恢复并完成；Java 重连后任务状态变为 COMPLETED。另用合成运行验证了 Java 恢复扫描可重新挂接 Agent run，并验证 LangGraph `ainvoke(None)` 从 Checkpoint 续跑与节点自动重试的单测。
 - 失败任务手动重试：真实任务在 Java 判定 `Agent 服务事件流中断` 后进入 FAILED，Agent run 仍保持 RUNNING；重启 Agent 后通过 `POST /api/tasks/{id}/retry` 重新挂接，任务经 RETRYING 最终 COMPLETED。SSE 从 Last-Event-ID 0 重放时只收到 `run.retried`，不重放旧 `run.failed`；前端失败页“从失败处重试”按钮、确认弹窗、恢复后的综述展示均通过浏览器 E2E。Agent 端同时覆盖“FAILED run 从 Checkpoint 续跑”和“缺失 Checkpoint 拒绝重试”单测。
-- GROBID 结构化解析：本地 `grobid/grobid:0.9.1-crf` 容器在 8070 启动，样例 arXiv PDF 抽取 28,304 字符，分离出 Abstract / Introduction / Background / Results / Conclusion 章节；`PdfTextService.fetch_text` 完整路径确认优先使用 GROBID。Agent 单测 39 项（含 TEI 解析、mock HTTP、解析沙箱参数、OCR 参数、帧协议、集群取消归属、单任务参考文献数量、claim 支撑核验、BM25/MMR 与大纲自动审稿）、Java 单测 19 项（含多 Agent 启动/重试/取消/事件流故障转移、重试事件状态变更、参考文献数量校验、管理员额度重置与已取消任务重新运行）通过；前端 `pnpm typecheck` / `pnpm build` 通过。
+- GROBID 结构化解析：本地 `grobid/grobid:0.9.1-crf` 容器在 8070 启动，样例 arXiv PDF 抽取 28,304 字符，分离出 Abstract / Introduction / Background / Results / Conclusion 章节；`PdfTextService.fetch_text` 完整路径确认优先使用 GROBID。Agent 单测 41 项（含 TEI 解析、mock HTTP、解析沙箱参数、OCR 参数、帧协议、集群取消归属、单任务参考文献数量、claim 支撑核验、BM25/MMR、Semantic Scholar 引用图规范化、章节级证据上下文与大纲自动审稿）、Java 单测 19 项（含多 Agent 启动/重试/取消/事件流故障转移、重试事件状态变更、参考文献数量校验、管理员额度重置与已取消任务重新运行）通过；前端 `pnpm typecheck` / `pnpm build` 通过。
 - 解析沙箱：`ai4research-pdf-parser:local` 镜像构建成功（184 MB，含 Poppler/Tesseract 英文数据），3 页样例 PDF 通过无网络/只读/非 root 容器解析出 8,930 字符；验证命令包含 `--network none`、`--read-only`、`--cap-drop ALL`、内存/PID 限制及 `ai4r.user_id` / `ai4r.task_id` 标签。图像型扫描 PDF 在容器内通过 Tesseract OCR 提取出 642 字符，完整 `PdfTextService.fetch_text` 路径返回 642 字符。Windows Docker Desktop 下单次容器启动波动较大（几十秒），因此默认关闭，GROBID 仍为主要的结构化解析路径。
 - 长期 per-user 解析容器池：同一用户连续两次解析耗时 2.19s 与 0.13s，容器复用后第二次解析不再承担启动开销；同一容器随后完成 OCR（1.73s，642 字符），测试结束容器被回收。单元测试覆盖帧协议在错误响应后继续处理下一请求。
 - 共享 Checkpoint / 多实例 Agent 恢复：两个使用不同本地数据目录的 Agent 实例共享 Postgres Checkpointer 与 Redis 运行快照；A 创建 run 并进入 WRITING 后被终止，B 通过周期恢复扫描在等待 advisory lock 释放后从同一 `thread_id` 续跑并完成，Postgres 中该 run 有 13 条 Checkpoint 记录。B 在 A 运行前能读取到 AWAITING_CONFIRM 状态，证明运行快照不是本地文件共享。Windows 下通过 `run_agent.py` 的 SelectorEventLoop 启动器通过。
@@ -405,7 +407,8 @@ RERANK_MODEL=BAAI/bge-reranker-v2-m3
 - 管理员重置每日额度：测试用户的今日额度先置为已用 2/3，普通用户调用管理员重置接口返回 403；管理员调用 `POST /api/admin/users/{id}/reset-quota` 返回 `used=0, remaining=3`，用户侧 `/quota` 同步为 0；不存在的用户返回 404。验证后测试用户与额度记录已清理。
 - 已取消任务重新运行：任务在 AWAITING_CONFIRM 取消后调用 `POST /api/tasks/{id}/rerun`，返回 201 和新 task_id；新任务复制原问题、关键词与 `reference_count=4`，额度剩余从 2 变为 1；使用同一幂等键重复调用返回同一新任务；新任务取消后原任务保持 CANCELLED。测试用户、任务、额度、Run/Checkpoint 与 Milvus 数据已清理。
 - RAG 质量优化实测：`reference_count=4` 的完整任务生成 23 篇候选、8 条证据、2 篇全文、4 条参考文献；critic 报告 11 个问题并完成一轮修订；claim-level 核验抽取 30 条带引用 claim，21 条有支撑、9 条标记无支撑（warning，未静默删除）；`quality_metrics`、`claim_report`、`critic_report`、`write.revision` 与 Reviewer 模型用量均写入 `result.json`。测试用户、任务、Run/Checkpoint、Milvus 与 MinIO 产物已清理。
-- 离线检索基准：4 个 RAG / IR 问题的期望标题平均召回为 0.875（3/4 个问题全中，RAG 基础论文问题 0.50）；基准脚本与报告位于 `agent/evaluation/`。
+- 离线检索基准：4 个 RAG / IR 问题在 6 条查询的 planner-style benchmark 下期望标题平均召回为 **1.00**（旧 2 条查询版本为 0.875，RAG 基础论文问题 0.50）；基准脚本与报告位于 `agent/evaluation/`。
+- RAG 链路实测：一次真实任务使用 6 条扩展查询、30 篇候选、2 篇全文、6 条证据；大纲后为 5 个章节补充了章节级证据，`quality_metrics` 记录 `section_retrieved_count=5`；Semantic Scholar 引用图扩展部分失败但其余结果正常返回。详见 [RAG 优化验证记录](docs/rag-optimization-2026-12-20.md)。
 - Agent A/B 实验（最终轮）：Baseline（`0b79e67`）与最终优化版各跑 2 个问题，参考文献精度 91.7% → 100%，claim 支持率 68.3% → 83.3%，全文覆盖 1 → 2 篇，报告词数下降 51.7%；但 Critic 分数 0.79 → 0.77，token 增加约 217%、耗时增加约 121%。详见 [A/B 报告](docs/ab-experiment-2026-12-19.md)。
 - Token 优化实验：Fast Reviewer 因当前中转站隐藏 prompt 开销而未能省 token，已默认关闭；规则预筛使 claim 核验阶段 token 从 34,184/34,714 降到 21,070/20,684（约 -39%），但总 token 在本轮 n=2 中仍约 95.7k，未稳定下降；质量指标与上轮差异较大，详见 [Token 优化报告](docs/ab-token-optimization-2026-12-20.md)。
 - 模型用量：任务完成后 `model_usage` 表自动写入 6 条记录（Chat / Embedding / Rerank），`GET /api/tasks/{id}/usage` 返回 31,125 tokens 与 200,000 限额；任务详情页用量面板显示总计、输入/输出、预算条（16%）和逐节点明细，浏览器测试无控制台错误。

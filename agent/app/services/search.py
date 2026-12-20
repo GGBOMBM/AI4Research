@@ -7,6 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -129,12 +130,13 @@ class SearchService:
         keywords: list[str],
         target_papers: int | None = None,
     ) -> tuple[list[dict[str, Any]], list[str]]:
+        max_queries = max(1, min(10, int(getattr(self.settings, "agent_max_queries", 6) or 6)))
         generated_queries: list[str] = []
         for query in queries:
             text = clean_text(query)[:250]
             if text and text not in generated_queries:
                 generated_queries.append(text)
-            if len(generated_queries) >= 3:
+            if len(generated_queries) >= max_queries:
                 break
 
         keyword_queries: list[str] = []
@@ -149,15 +151,19 @@ class SearchService:
         for text in generated_queries + keyword_queries:
             if text and text not in clean_queries:
                 clean_queries.append(text)
-            if len(clean_queries) >= 3:
+            if len(clean_queries) >= max_queries:
                 break
         if not clean_queries:
             raise SearchError("没有可用的检索关键词")
 
         # arXiv's query grammar is fragile with boolean expressions produced by a model;
-        # use concise user keywords when available, otherwise sanitize the generated query.
-        arxiv_queries = keyword_queries[:2] if keyword_queries else [self._arxiv_query(query) for query in generated_queries[:2]]
-        arxiv_queries = [query for query in arxiv_queries if query]
+        # use concise keywords and generated queries, then sanitize.
+        arxiv_queries = []
+        for text in keyword_queries[:2] + generated_queries[:2]:
+            cleaned = self._arxiv_query(text)
+            if cleaned and cleaned not in arxiv_queries:
+                arxiv_queries.append(cleaned)
+        arxiv_queries = arxiv_queries[:4]
         if not arxiv_queries:
             arxiv_queries = [self._arxiv_query(clean_queries[0])]
 
@@ -209,7 +215,147 @@ class SearchService:
         unique = dedupe_papers(all_papers)
         if not unique:
             raise SearchError("未检索到相关论文，请尝试更具体的关键词或调整研究问题")
+        if getattr(self.settings, "agent_citation_expansion_enabled", True):
+            try:
+                expanded, expansion_warnings = await self._semantic_scholar_expand(unique)
+                if expanded:
+                    unique = dedupe_papers(unique + expanded)
+                warnings.extend(expansion_warnings)
+            except Exception as exc:
+                logger.warning(
+                    "Citation expansion failed: %s", exc.__class__.__name__
+                )
+                warnings.append("引用图扩展不可用，已使用原始检索结果")
         return unique, warnings
+
+    async def _semantic_scholar_expand(
+        self, papers: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        seed_limit = max(
+            1, int(getattr(self.settings, "agent_citation_seed_limit", 2) or 2)
+        )
+        per_seed = max(
+            1,
+            int(getattr(self.settings, "agent_citation_results_per_seed", 5) or 5),
+        )
+        seeds: list[str] = []
+        for paper in sorted(
+            papers,
+            key=lambda item: int(item.get("citation_count") or 0),
+            reverse=True,
+        ):
+            doi = normalize_doi(paper.get("doi"))
+            arxiv_id = normalize_arxiv_id(paper.get("arxiv_id"))
+            seed = f"DOI:{doi}" if doi else (f"ARXIV:{arxiv_id}" if arxiv_id else "")
+            if seed and seed not in seeds:
+                seeds.append(seed)
+            if len(seeds) >= seed_limit:
+                break
+        if not seeds:
+            return [], []
+
+        timeout = httpx.Timeout(float(self.settings.search_timeout_seconds), connect=10.0)
+        headers = {"User-Agent": self.user_agent}
+        if self.settings.semantic_scholar_api_key:
+            headers["x-api-key"] = self.settings.semantic_scholar_api_key
+        fields = (
+            "paperId,title,abstract,year,venue,authors,externalIds,"
+            "openAccessPdf,citationCount"
+        )
+        semaphore = asyncio.Semaphore(2)
+        warnings: list[str] = []
+
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+            async def fetch(seed: str, direction: str) -> list[dict[str, Any]]:
+                async with semaphore:
+                    response = await self._get(
+                        client,
+                        "https://api.semanticscholar.org/graph/v1/paper/"
+                        f"{quote(seed, safe='')}/{direction}",
+                        {"fields": fields, "limit": per_seed},
+                    )
+                    body = response.json()
+                papers: list[dict[str, Any]] = []
+                for entry in body.get("data") or []:
+                    if not isinstance(entry, dict):
+                        continue
+                    key = "citedPaper" if direction == "references" else "citingPaper"
+                    normalized = self._semantic_scholar_paper(entry.get(key))
+                    if normalized:
+                        papers.append(normalized)
+                return papers
+
+            outcomes = await asyncio.gather(
+                *(
+                    fetch(seed, direction)
+                    for seed in seeds
+                    for direction in ("references", "citations")
+                ),
+                return_exceptions=True,
+            )
+        expanded: list[dict[str, Any]] = []
+        failures = 0
+        for outcome in outcomes:
+            if isinstance(outcome, Exception):
+                failures += 1
+                continue
+            expanded.extend(outcome)
+        if failures:
+            warnings.append("Semantic Scholar 引用图扩展部分失败，已使用其余结果")
+        return expanded, warnings
+
+    def _semantic_scholar_paper(self, item: Any) -> dict[str, Any] | None:
+        if not isinstance(item, dict):
+            return None
+        title = clean_text(item.get("title"))
+        if not title:
+            return None
+        external = item.get("externalIds") if isinstance(item.get("externalIds"), dict) else {}
+        doi = normalize_doi(external.get("DOI"))
+        arxiv_id = normalize_arxiv_id(external.get("ArXiv"))
+        s2_id = clean_text(item.get("paperId"))
+        if doi:
+            paper_id = f"doi:{doi}"
+        elif arxiv_id:
+            paper_id = f"arxiv:{arxiv_id}"
+        elif s2_id:
+            paper_id = f"s2:{s2_id}"
+        else:
+            return None
+        authors = [
+            clean_text(author.get("name"))
+            for author in (item.get("authors") or [])
+            if isinstance(author, dict)
+        ]
+        authors = [author for author in authors if author][:20]
+        year = item.get("year")
+        if not isinstance(year, int):
+            year = 0
+        pdf = item.get("openAccessPdf") if isinstance(item.get("openAccessPdf"), dict) else {}
+        pdf_url = clean_text(pdf.get("url"))
+        url = (
+            f"https://www.semanticscholar.org/paper/{s2_id}"
+            if s2_id
+            else (f"https://doi.org/{doi}" if doi else "")
+        )
+        return {
+            "paper_id": paper_id,
+            "title": title,
+            "abstract": clean_text(item.get("abstract"))[:5000],
+            "year": year,
+            "venue": clean_text(item.get("venue")),
+            "authors": authors,
+            "doi": doi,
+            "arxiv_id": arxiv_id,
+            "source": "semantic_scholar",
+            "source_id": s2_id,
+            "sources": ["semantic_scholar"],
+            "url": url,
+            "pdf_url": pdf_url or None,
+            "citation_count": int(item.get("citationCount") or 0),
+            "fetched_at": now_iso(),
+            "evidence_level": "abstract",
+        }
 
     @staticmethod
     def _arxiv_query(query: str) -> str:
@@ -288,6 +434,7 @@ class SearchService:
                     "sources": ["openalex"],
                     "url": url,
                     "pdf_url": primary.get("pdf_url") or open_access.get("oa_url"),
+                    "citation_count": int(item.get("cited_by_count") or 0),
                     "fetched_at": now_iso(),
                     "evidence_level": "abstract",
                 }
@@ -412,6 +559,7 @@ class SearchService:
                     "sources": ["crossref"],
                     "url": clean_text(item.get("URL")) or (f"https://doi.org/{doi}" if doi else ""),
                     "pdf_url": None,
+                    "citation_count": int(item.get("is-referenced-by-count") or 0),
                     "fetched_at": now_iso(),
                     "evidence_level": "abstract",
                 }

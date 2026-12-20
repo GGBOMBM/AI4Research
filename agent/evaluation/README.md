@@ -11,7 +11,7 @@ cd agent
 python evaluation/run_retrieval_benchmark.py --output evaluation/retrieval-report.json
 ```
 
-输出包括每个问题的候选数量、来源分布、期望标题命中情况，以及所有问题平均的 `expected_title_recall`。当前基线为 0.875（4 个问题，3 个全中，RAG 基础论文问题 0.50）。这是检索层的快速回归指标；后续应逐步补充 DOI/arXiv ID 级 gold labels，并增加 Recall@K、nDCG 和 MRR。
+输出包括每个问题的候选数量、来源分布、期望标题命中情况，以及所有问题平均的 `expected_title_recall`。当前 planner-style 6 查询基准为 1.00（4 个问题全部命中；旧 2 查询版本为 0.875，RAG 基础论文问题 0.50）。这是检索层的快速回归指标；后续应逐步补充 DOI/arXiv ID 级 gold labels，并增加 Recall@K、nDCG 和 MRR。
 
 ## 2. 完整任务质量指标
 

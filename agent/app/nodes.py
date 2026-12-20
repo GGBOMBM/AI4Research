@@ -73,6 +73,8 @@ PROGRESS = {
     "outline_start": 63,
     "outline_end": 68,
     "outline_confirm": 69,
+    "section_retrieve_start": 69,
+    "section_retrieve_end": 70,
     "write_start": 70,
     "write_end": 90,
     "verify_start": 90,
@@ -689,7 +691,7 @@ async def _verify_claim_support(
                     if isinstance(used, list)
                     else [],
                     "verified_by": tier,
-                    "escalated": tier == "reasoning",
+                    "escalated": False,
                 }
             )
         return batch_reports
@@ -775,6 +777,7 @@ async def _verify_claim_support(
             try:
                 batch_reports = await review_batch(batch, "reasoning")
                 for report in batch_reports:
+                    report["escalated"] = True
                     reports_by_id[report["claim_id"]] = report
             except Exception as exc:
                 logger.warning(
@@ -808,9 +811,9 @@ async def query_expand_node(state: dict[str, Any], run: Any, ctx: AgentContext) 
 
     try:
         result = await ctx.model.chat(
-            query_expansion_messages(question, keywords),
+            query_expansion_messages(question, keywords, limit=limit),
             model=settings.llm_reasoning_model or settings.llm_chat_model,
-            max_tokens=320,
+            max_tokens=600,
             temperature=0.1,
         )
         model_usage["query_expand"] = {"model": result.model, "usage": result.usage}
@@ -1432,6 +1435,138 @@ def _ensure_outline_title(outline: str, question: str) -> str:
     return f"# {fallback_title}\n\n{outline}"
 
 
+async def retrieve_section_evidence_node(
+    state: dict[str, Any], run: Any, ctx: AgentContext
+) -> dict[str, Any]:
+    settings = ctx.settings
+    _start(
+        run,
+        "retrieve_section_evidence",
+        "Retriever",
+        "READING",
+        PROGRESS["section_retrieve_start"],
+        "按章节检索证据",
+    )
+    outline = str(state.get("outline") or "")
+    notes = list(state.get("notes") or [])
+    warnings: list[str] = []
+    model_usage = dict(state.get("model_usage") or {})
+    section_evidence: dict[str, list[dict[str, Any]]] = {}
+
+    if (
+        getattr(settings, "agent_section_retrieval_enabled", True)
+        and notes
+        and outline
+    ):
+        _, sections = _parse_outline_sections(outline)
+        max_sections = max(
+            2, int(getattr(settings, "agent_max_write_sections", 8) or 8)
+        )
+        max_sections = min(max_sections, 10)
+        if 2 <= len(sections) <= max_sections:
+            query_items: list[tuple[str, str]] = []
+            for section in sections:
+                heading = str(section.get("heading") or "").strip()
+                if not heading:
+                    continue
+                text = " ".join(
+                    [heading, *[str(item) for item in section.get("bullets") or []]]
+                ).strip()[:600]
+                if text:
+                    query_items.append((heading, text))
+            if query_items:
+                try:
+                    embed_result = await ctx.model.embed_with_usage(
+                        [text for _, text in query_items]
+                    )
+                    _record_model_usage(
+                        model_usage,
+                        "section_retrieve.embedding",
+                        "retrieve_section_evidence",
+                        "embedding",
+                        embed_result.model,
+                        embed_result.usage,
+                    )
+                    if len(embed_result.vectors) != len(query_items):
+                        raise ModelError()
+                    candidate_limit = int(
+                        getattr(
+                            settings,
+                            "agent_section_retrieval_candidates",
+                            12,
+                        )
+                        or 12
+                    )
+                    top_k = max(
+                        2, int(getattr(settings, "agent_section_evidence", 8) or 8)
+                    )
+                    for (heading, query_text), vector in zip(
+                        query_items, embed_result.vectors
+                    ):
+                        dense_hits: list[dict[str, Any]] = []
+                        try:
+                            dense_hits = await ctx.vectors.search(
+                                run.user_id,
+                                run.task_id,
+                                vector,
+                                limit=candidate_limit,
+                            )
+                        except AgentError as exc:
+                            logger.warning(
+                                "Section vector search failed: %s",
+                                exc.__class__.__name__,
+                            )
+                        lexical = _bm25_order(
+                            notes,
+                            _query_terms(query_text, []),
+                            candidate_limit,
+                        )
+                        fused_scores: dict[str, float] = {}
+                        hit_map: dict[str, dict[str, Any]] = {}
+                        for rank, hit in enumerate(dense_hits, start=1):
+                            chunk_id = str(hit.get("chunk_id") or "")
+                            if not chunk_id:
+                                continue
+                            fused_scores[chunk_id] = fused_scores.get(chunk_id, 0.0) + 1.0 / (60 + rank)
+                            hit_map.setdefault(chunk_id, hit)
+                        for rank, (_, _, note) in enumerate(lexical, start=1):
+                            chunk_id = str(note.get("chunk_id") or "")
+                            if not chunk_id:
+                                continue
+                            fused_scores[chunk_id] = fused_scores.get(chunk_id, 0.0) + 1.0 / (60 + rank)
+                            hit_map.setdefault(chunk_id, _note_hit(note))
+                        section_hits: list[dict[str, Any]] = []
+                        for chunk_id, score in sorted(
+                            fused_scores.items(), key=lambda item: -item[1]
+                        )[:top_k]:
+                            item = hit_map.get(chunk_id)
+                            if item is not None:
+                                section_hits.append({**item, "score": score})
+                        if section_hits:
+                            section_evidence[heading] = section_hits
+                except AgentError as exc:
+                    logger.warning(
+                        "Section evidence retrieval failed: %s", exc.__class__.__name__
+                    )
+                    warnings.append("章节级证据检索不可用，已回退全局证据")
+
+    _complete(
+        run,
+        "retrieve_section_evidence",
+        "Retriever",
+        "READING",
+        PROGRESS["section_retrieve_end"],
+        f"已为 {len(section_evidence)} 个章节补充证据",
+        section_count=len(section_evidence),
+        warnings=warnings,
+    )
+    return {
+        "section_evidence": section_evidence,
+        "model_usage": model_usage,
+        "warnings": _merged_warnings(state, warnings),
+    }
+
+
 async def outline_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict[str, Any]:
     settings = ctx.settings
     _start(run, "outline", "Planner", "OUTLINING", PROGRESS["outline_start"], "生成可编辑的综述大纲")
@@ -1704,6 +1839,7 @@ def _section_context(
     papers: list[dict[str, Any]],
     evidence: list[dict[str, Any]],
     settings: Any,
+    prefetched_evidence: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     text = " ".join(
         [str(section.get("heading") or ""), *[str(item) for item in section.get("bullets") or []]]
@@ -1729,6 +1865,29 @@ def _section_context(
     ]
     if not section_papers:
         section_papers = papers[: max(2, int(getattr(settings, "agent_section_source_papers", 8) or 8))]
+    if prefetched_evidence:
+        indexed_papers = {
+            int(paper.get("index") or 0): paper for paper in papers
+        }
+        merged_papers: list[dict[str, Any]] = []
+        seen_paper_indexes: set[int] = set()
+        for item in prefetched_evidence:
+            index = int(item.get("paper_index") or 0)
+            paper = indexed_papers.get(index)
+            if paper is not None and index not in seen_paper_indexes:
+                merged_papers.append(paper)
+                seen_paper_indexes.add(index)
+        for paper in section_papers:
+            index = int(paper.get("index") or 0)
+            if index not in seen_paper_indexes:
+                merged_papers.append(paper)
+                seen_paper_indexes.add(index)
+        section_papers = merged_papers[
+            : max(2, int(getattr(settings, "agent_section_source_papers", 8) or 8))
+        ]
+        return section_papers, prefetched_evidence[
+            : max(2, int(getattr(settings, "agent_section_evidence", 8) or 8))
+        ]
     selected_indexes = {int(paper.get("index") or 0) for paper in section_papers}
     evidence_pool = [
         item
@@ -1755,9 +1914,11 @@ async def _write_sections(
     keywords: list[str],
     outline: str,
     model_usage: dict[str, Any],
+    section_evidence_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> str | None:
     settings = ctx.settings
     title, sections = _parse_outline_sections(outline)
+    section_evidence_map = section_evidence_map or {}
     max_sections = max(2, int(getattr(settings, "agent_max_write_sections", 8) or 8))
     if len(sections) < 2 or len(sections) > max_sections:
         return None
@@ -1773,8 +1934,13 @@ async def _write_sections(
     ) -> tuple[str, str]:
         async with semaphore:
             _enforce_usage_budget(model_usage, settings)
+            heading = str(section.get("heading") or "")
             section_papers, section_evidence = _section_context(
-                section, papers, evidence, settings
+                section,
+                papers,
+                evidence,
+                settings,
+                prefetched_evidence=section_evidence_map.get(heading),
             )
             result = await ctx.model.chat(
                 section_write_messages(
@@ -1929,6 +2095,7 @@ async def write_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict
     question = str(state.get("question") or "").strip()
     keywords = list(state.get("keywords") or [])
     outline = str(state.get("outline") or "")
+    section_evidence_map = dict(state.get("section_evidence") or {})
     warnings: list[str] = []
     model_usage = dict(state.get("model_usage") or {})
     _enforce_token_budget(state, settings)
@@ -1938,7 +2105,15 @@ async def write_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> dict
     if getattr(settings, "agent_section_writing_enabled", True):
         try:
             content = await _write_sections(
-                state, ctx, papers, evidence, question, keywords, outline, model_usage
+                state,
+                ctx,
+                papers,
+                evidence,
+                question,
+                keywords,
+                outline,
+                model_usage,
+                section_evidence_map=section_evidence_map,
             ) or ""
             sectioned = bool(content)
         except Exception as exc:
@@ -2185,6 +2360,7 @@ async def finalize_node(state: dict[str, Any], run: Any, ctx: AgentContext) -> d
         "critic_reviewer_tier": critic_report.get("reviewer_tier"),
         "outline_reviewed": bool(outline_review),
         "outline_revised": bool(outline_review.get("revised")),
+        "section_retrieved_count": len(state.get("section_evidence") or {}),
         "warning_count": len(warnings),
     }
 

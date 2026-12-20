@@ -4,7 +4,11 @@
     "question": "How does retrieval-augmented generation combine retrieval with language models?",
     "queries": [
       "retrieval augmented generation language models",
-      "retrieval augmented generation"
+      "retrieval augmented generation survey",
+      "retrieval augmented generation knowledge intensive nlp tasks",
+      "retrieval augmented generation conceptual foundations",
+      "retrieval augmented generation limitations",
+      "retrieval augmented generation applications"
     ],
     "keywords": ["retrieval augmented generation"],
     "expected_titles": [
@@ -17,7 +21,11 @@
     "question": "How can retrieval-augmented generation reduce hallucinations and improve factuality?",
     "queries": [
       "self-rag retrieval augmented generation factuality",
-      "corrective retrieval augmented generation"
+      "corrective retrieval augmented generation",
+      "retrieval augmented generation hallucination mitigation",
+      "retrieval augmented generation faithfulness grounding",
+      "retrieval augmented generation attribution",
+      "RAG factuality benchmark"
     ],
     "keywords": ["retrieval augmented generation", "hallucination"],
     "expected_titles": [
@@ -30,7 +38,11 @@
     "question": "How is retrieval-augmented generation evaluated?",
     "queries": [
       "RAGAS automated evaluation retrieval augmented generation",
-      "retrieval augmented generation evaluation benchmark"
+      "retrieval augmented generation evaluation benchmark",
+      "RGB benchmarking large language models retrieval augmented generation",
+      "retrieval augmented generation evaluation metrics",
+      "RAG faithfulness evaluation",
+      "retrieval augmented generation benchmark"
     ],
     "keywords": ["retrieval augmented generation", "evaluation"],
     "expected_titles": [
@@ -43,7 +55,11 @@
     "question": "How do dense retrievers improve open-domain question answering?",
     "queries": [
       "dense passage retrieval open-domain question answering",
-      "ColBERTv2"
+      "ColBERTv2",
+      "DPR dense retrievers question answering",
+      "BM25 dense retrieval comparison",
+      "late interaction retrieval",
+      "dense retrieval benchmarks"
     ],
     "keywords": ["dense retrieval", "open-domain question answering"],
     "expected_titles": [

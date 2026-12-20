@@ -29,8 +29,13 @@ def format_authors(authors: Any, limit: int = 6) -> str:
     return ", ".join(names)
 
 
-def query_expansion_messages(question: str, keywords: list[str]) -> list[dict[str, str]]:
+def query_expansion_messages(
+    question: str,
+    keywords: list[str],
+    limit: int = 6,
+) -> list[dict[str, str]]:
     keyword_text = "、".join(keywords) if keywords else "（无）"
+    limit = max(1, min(10, int(limit)))
     return [
         {
             "role": "system",
@@ -38,7 +43,9 @@ def query_expansion_messages(question: str, keywords: list[str]) -> list[dict[st
                 "你是学术文献检索策略助手。根据用户的研究问题和关键词，生成简洁、可执行的检索式。"
                 "只返回一个 JSON 对象，不要解释，不要回答问题，不要编造文献。"
                 'JSON 格式必须是：{"queries": ["...", "..."]}。'
-                "最多 3 条简洁的检索短语；每条由 2-6 个关键词组成，不超过 160 个字符。"
+                f"最多生成 {limit} 条简洁的检索短语；每条由 2-8 个关键词组成，不超过 160 个字符。"
+                "请尽量覆盖不同检索意图：概念定义、方法机制、效果与评测、局限与争议、应用场景；"
+                "同时补充常见缩写、同义词、英文全称和必要的年份语境，但不要重复近义查询。"
                 "以英文为主，必要时可附一条中文短语。"
                 "不要使用 AND/OR/NOT、括号、引号、通配符或字段前缀；这些短语会同时用于 OpenAlex、arXiv 与 Crossref。"
             ),
@@ -48,7 +55,8 @@ def query_expansion_messages(question: str, keywords: list[str]) -> list[dict[st
             "content": (
                 f"研究问题：{question.strip()}\n"
                 f"关键词：{keyword_text}\n"
-                "请生成最多 3 条简洁的关键词短语（不要布尔语法），用于同时检索 OpenAlex、arXiv 和 Crossref。只返回 JSON。"
+                f"请生成最多 {limit} 条简洁的关键词短语（不要布尔语法），"
+                "覆盖概念、方法、评测、局限和应用等不同检索意图；用于同时检索 OpenAlex、arXiv 和 Crossref。只返回 JSON。"
             ),
         },
     ]

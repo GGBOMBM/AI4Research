@@ -177,8 +177,9 @@ AI4Research 的目标：用户输入关键词或研究问题，系统自动完�
 
 - **查询规划**：`AGENT_MAX_QUERIES` 默认从 3 提高到 6；Query expansion prompt 要求覆盖概念、方法、评测、局限和应用等不同检索意图，并补充常见缩写/同义词。SearchService 去掉了固定 3 条查询的硬上限，arXiv 查询可由关键词和生成查询组合为最多 4 条。
 - **引用图扩展**：初始检索后按引用量选择最多 2 篇种子论文，调用 Semantic Scholar Graph API 获取各最多 5 条 references 和 citations，规范化后合并去重。`SEMANTIC_SCHOLAR_API_KEY` 可选；部分请求失败仅记 warning。论文归一化新增 `citation_count` 字段。
-- **章节级检索**：新增 `retrieve_section_evidence` 节点，位于 `confirm_outline` 与 `write` 之间；解析大纲二级章节，对每个章节标题和要点分别做 Embedding + Milvus 检索，并与 BM25 结果 RRF 融合，至多返回 `AGENT_SECTION_EVIDENCE` 条章节证据。章节写作优先使用章节证据，若不足则回退全局证据。
-- **验证**：4 个 RAG/IR 问题的 6 查询 planner-style 检索基准期望标题召回为 1.00（旧 2 查询版本 0.875）；一次真实任务生成 6 条扩展查询、30 篇候选、2 篇全文、6 条全局证据，并为 5 个章节补充章节证据（`section_retrieved_count=5`）。Semantic Scholar 引用图扩展在该次任务中部分失败但有结果返回。
+- **章节级检索**：新增 `retrieve_section_evidence` 节点，位于 `confirm_outline` 与 `write` 之间；解析大纲二级章节，对每个章节标题和要点分别做 Embedding + Milvus 检索，并与 BM25 结果 RRF 融合，至多返回 `AGENT_SECTION_EVIDENCE` 条章节证据；可再经过 `AGENT_SECTION_RETRIEVAL_RERANK` 的 BGE Rerank。章节写作优先使用章节证据，若不足则回退全局证据。
+- **全文与证据召回增强**：全局证据召回使用 `AGENT_EVIDENCE_QUERY_LIMIT=7`（原问题 + 最多 6 条扩展查询）；全文默认最多 3 篇、尝试 6 个候选 PDF、每篇保留 5 个全文片段。
+- **验证**：4 个 RAG/IR 问题的 6 查询 planner-style 检索基准期望标题召回为 1.00（旧 2 查询版本 0.875）。第一次 smoke 任务：6 条扩展查询、30 篇候选、2 篇全文、6 条全局证据、5 个章节证据；第二次调优 smoke：6 条查询、30 篇候选、3 篇全文、7 条全局证据、6 个章节证据。Semantic Scholar 引用图扩展在两次任务中均部分失败但有结果返回；后续配置 API Key 后以 arXiv `2005.11401` 验证 references/citations 扩展成功返回 10 篇且无 warning。章节级 Rerank 约为 22k token，成本较高，可配置关闭。
 
 ## 3. 总体架构
 

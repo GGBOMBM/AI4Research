@@ -90,9 +90,9 @@ class Settings:
         self.agent_max_papers = max(2, _int_env("AGENT_MAX_PAPERS", 6))
         self.agent_max_queries = max(1, min(10, _int_env("AGENT_MAX_QUERIES", 6)))
         self.agent_max_chunks_per_paper = max(1, _int_env("AGENT_MAX_CHUNKS_PER_PAPER", 2))
-        self.agent_max_fulltext_papers = max(0, _int_env("AGENT_MAX_FULLTEXT_PAPERS", 2))
+        self.agent_max_fulltext_papers = max(0, _int_env("AGENT_MAX_FULLTEXT_PAPERS", 3))
         self.agent_fulltext_candidate_papers = max(
-            1, _int_env("AGENT_FULLTEXT_CANDIDATE_PAPERS", 4)
+            1, _int_env("AGENT_FULLTEXT_CANDIDATE_PAPERS", 6)
         )
         self.agent_citation_expansion_enabled = _bool_env(
             "AGENT_CITATION_EXPANSION_ENABLED", True
@@ -103,7 +103,10 @@ class Settings:
         self.agent_citation_results_per_seed = max(
             1, min(20, _int_env("AGENT_CITATION_RESULTS_PER_SEED", 5))
         )
-        self.agent_fulltext_chunks_per_paper = max(1, _int_env("AGENT_FULLTEXT_CHUNKS_PER_PAPER", 3))
+        self.agent_fulltext_chunks_per_paper = max(1, _int_env("AGENT_FULLTEXT_CHUNKS_PER_PAPER", 5))
+        self.agent_evidence_query_limit = max(
+            1, min(10, _int_env("AGENT_EVIDENCE_QUERY_LIMIT", 7))
+        )
         self.agent_evidence_candidates = max(
             8, min(100, _int_env("AGENT_EVIDENCE_CANDIDATES", 24))
         )
@@ -192,6 +195,9 @@ class Settings:
         )
         self.agent_section_retrieval_candidates = max(
             4, min(50, _int_env("AGENT_SECTION_RETRIEVAL_CANDIDATES", 12))
+        )
+        self.agent_section_retrieval_rerank = _bool_env(
+            "AGENT_SECTION_RETRIEVAL_RERANK", True
         )
         self.agent_section_concurrency = max(
             1, min(6, _int_env("AGENT_SECTION_CONCURRENCY", 2))

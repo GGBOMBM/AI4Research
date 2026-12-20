@@ -1250,11 +1250,14 @@ async def retrieve_evidence_node(state: dict[str, Any], run: Any, ctx: AgentCont
             )
         await ctx.vectors.replace_task_chunks(run.user_id, run.task_id, rows)
         query_texts = [query_text]
+        query_limit = int(
+            getattr(settings, "agent_evidence_query_limit", 7) or 7
+        )
         for item in state.get("queries") or []:
             text = str(item or "").strip()[:500]
             if text and text not in query_texts:
                 query_texts.append(text)
-            if len(query_texts) >= 4:
+            if len(query_texts) >= query_limit:
                 break
         query_result = await ctx.model.embed_with_usage(query_texts)
         _record_model_usage(
@@ -1543,6 +1546,42 @@ async def retrieve_section_evidence_node(
                             if item is not None:
                                 section_hits.append({**item, "score": score})
                         if section_hits:
+                            if getattr(settings, "agent_section_retrieval_rerank", True):
+                                try:
+                                    rerank_result = await ctx.model.rerank_with_usage(
+                                        query_text,
+                                        [hit["text"] for hit in section_hits],
+                                        top_n=min(top_k, len(section_hits)),
+                                    )
+                                    _record_model_usage(
+                                        model_usage,
+                                        "section_retrieve.rerank",
+                                        "retrieve_section_evidence",
+                                        "rerank",
+                                        rerank_result.model,
+                                        rerank_result.usage,
+                                    )
+                                    reranked: list[dict[str, Any]] = []
+                                    seen_indexes: set[int] = set()
+                                    for item in rerank_result.items:
+                                        if (
+                                            item.index in seen_indexes
+                                            or item.index < 0
+                                            or item.index >= len(section_hits)
+                                        ):
+                                            continue
+                                        seen_indexes.add(item.index)
+                                        item_hit = dict(section_hits[item.index])
+                                        item_hit["score"] = item.score
+                                        reranked.append(item_hit)
+                                    if reranked:
+                                        section_hits = reranked
+                                except AgentError as exc:
+                                    logger.warning(
+                                        "Section evidence rerank failed: %s",
+                                        exc.__class__.__name__,
+                                    )
+                                    warnings.append("部分章节证据 Rerank 不可用，已按融合排序")
                             section_evidence[heading] = section_hits
                 except AgentError as exc:
                     logger.warning(

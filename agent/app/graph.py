@@ -12,6 +12,7 @@ from .nodes import (
     finalize_node,
     outline_node,
     query_expand_node,
+    repair_claims_node,
     retrieve_evidence_node,
     retrieve_section_evidence_node,
     search_node,
@@ -39,6 +40,7 @@ class ResearchState(TypedDict, total=False):
     report_markdown: str
     citation_report: list[dict[str, Any]]
     claim_report: list[dict[str, Any]]
+    claim_repair: dict[str, Any]
     critic_report: dict[str, Any]
     artifacts: list[dict[str, Any]]
     model_usage: dict[str, Any]
@@ -78,6 +80,9 @@ def build_graph(run: Any, ctx: AgentContext, checkpointer: Any = None):
     async def node_verify(state: ResearchState) -> dict[str, Any]:
         return await verify_citations_node(state, run, ctx)
 
+    async def node_repair_claims(state: ResearchState) -> dict[str, Any]:
+        return await repair_claims_node(state, run, ctx)
+
     async def node_finalize(state: ResearchState) -> dict[str, Any]:
         return await finalize_node(state, run, ctx)
 
@@ -93,6 +98,7 @@ def build_graph(run: Any, ctx: AgentContext, checkpointer: Any = None):
     graph.add_node("retrieve_section_evidence", node_section_retrieve)
     graph.add_node("write", node_write)
     graph.add_node("verify_citations", node_verify)
+    graph.add_node("repair_claims", node_repair_claims)
     graph.add_node("finalize", node_finalize)
 
     graph.add_edge(START, "query_expand")
@@ -106,7 +112,8 @@ def build_graph(run: Any, ctx: AgentContext, checkpointer: Any = None):
     graph.add_edge("confirm_outline", "retrieve_section_evidence")
     graph.add_edge("retrieve_section_evidence", "write")
     graph.add_edge("write", "verify_citations")
-    graph.add_edge("verify_citations", "finalize")
+    graph.add_edge("verify_citations", "repair_claims")
+    graph.add_edge("repair_claims", "finalize")
     graph.add_edge("finalize", END)
 
     return graph.compile(checkpointer=checkpointer)

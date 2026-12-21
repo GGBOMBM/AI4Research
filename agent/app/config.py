@@ -74,6 +74,7 @@ class Settings:
         self.rerank_model = _env("RERANK_MODEL")
 
         self.openalex_email = _env("OPENALEX_EMAIL")
+        self.openalex_api_key = _env("OPENALEX_API_KEY")
         self.crossref_mailto = _env("OPENALEX_EMAIL") or _env("UNPAYWALL_EMAIL")
         self.semantic_scholar_api_key = _env("SEMANTIC_SCHOLAR_API_KEY")
 
@@ -89,6 +90,35 @@ class Settings:
         self.agent_max_concurrent_runs = max(1, _int_env("AGENT_MAX_CONCURRENT_RUNS", 2))
         self.agent_max_papers = max(2, _int_env("AGENT_MAX_PAPERS", 6))
         self.agent_max_queries = max(1, min(10, _int_env("AGENT_MAX_QUERIES", 6)))
+        self.agent_openalex_query_limit = max(
+            1, min(10, _int_env("AGENT_OPENALEX_QUERY_LIMIT", 3))
+        )
+        self.agent_crossref_query_limit = max(
+            1, min(10, _int_env("AGENT_CROSSREF_QUERY_LIMIT", 6))
+        )
+        self.agent_arxiv_query_limit = max(
+            1, min(10, _int_env("AGENT_ARXIV_QUERY_LIMIT", 4))
+        )
+        self.agent_openalex_min_interval_seconds = max(
+            0.0, _float_env("AGENT_OPENALEX_MIN_INTERVAL_SECONDS", 0.6)
+        )
+        self.agent_crossref_min_interval_seconds = max(
+            0.0, _float_env("AGENT_CROSSREF_MIN_INTERVAL_SECONDS", 0.4)
+        )
+        self.agent_arxiv_min_interval_seconds = max(
+            0.0, _float_env("AGENT_ARXIV_MIN_INTERVAL_SECONDS", 0.5)
+        )
+        self.agent_semantic_scholar_min_interval_seconds = max(
+            0.0,
+            _float_env("AGENT_SEMANTIC_SCHOLAR_MIN_INTERVAL_SECONDS", 1.5),
+        )
+        self.llm_chat_http_retries = max(2, min(6, _int_env("LLM_CHAT_HTTP_RETRIES", 4)))
+        self.agent_section_write_max_tokens = max(
+            300, min(2000, _int_env("AGENT_SECTION_WRITE_MAX_TOKENS", 800))
+        )
+        self.agent_critic_revision_max_tokens = max(
+            800, min(6000, _int_env("AGENT_CRITIC_REVISION_MAX_TOKENS", 2600))
+        )
         self.agent_max_chunks_per_paper = max(1, _int_env("AGENT_MAX_CHUNKS_PER_PAPER", 2))
         self.agent_max_fulltext_papers = max(0, _int_env("AGENT_MAX_FULLTEXT_PAPERS", 3))
         self.agent_fulltext_candidate_papers = max(
@@ -98,7 +128,7 @@ class Settings:
             "AGENT_CITATION_EXPANSION_ENABLED", True
         )
         self.agent_citation_seed_limit = max(
-            1, min(5, _int_env("AGENT_CITATION_SEED_LIMIT", 2))
+            1, min(5, _int_env("AGENT_CITATION_SEED_LIMIT", 1))
         )
         self.agent_citation_results_per_seed = max(
             1, min(20, _int_env("AGENT_CITATION_RESULTS_PER_SEED", 5))
@@ -154,6 +184,15 @@ class Settings:
         self.agent_claim_verification_enabled = _bool_env(
             "AGENT_CLAIM_VERIFICATION_ENABLED", True
         )
+        self.agent_claim_repair_enabled = _bool_env(
+            "AGENT_CLAIM_REPAIR_ENABLED", True
+        )
+        self.agent_claim_repair_max_claims = max(
+            0, min(20, _int_env("AGENT_CLAIM_REPAIR_MAX_CLAIMS", 8))
+        )
+        self.agent_claim_repair_max_deletions = max(
+            0, min(10, _int_env("AGENT_CLAIM_REPAIR_MAX_DELETIONS", 2))
+        )
         self.agent_claim_verification_max_claims = max(
             1, _int_env("AGENT_CLAIM_VERIFICATION_MAX_CLAIMS", 30)
         )
@@ -197,7 +236,13 @@ class Settings:
             4, min(50, _int_env("AGENT_SECTION_RETRIEVAL_CANDIDATES", 12))
         )
         self.agent_section_retrieval_rerank = _bool_env(
-            "AGENT_SECTION_RETRIEVAL_RERANK", True
+            "AGENT_SECTION_RETRIEVAL_RERANK", False
+        )
+        self.agent_pdf_reserve_min = max(
+            0, min(5, _int_env("AGENT_PDF_RESERVE_MIN", 2))
+        )
+        self.agent_rerank_extra_candidates = max(
+            0, min(20, _int_env("AGENT_RERANK_EXTRA_CANDIDATES", 6))
         )
         self.agent_section_concurrency = max(
             1, min(6, _int_env("AGENT_SECTION_CONCURRENCY", 2))

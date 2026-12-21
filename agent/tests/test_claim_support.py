@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from app.nodes import (
     _claim_sources,
     _extract_claims,
+    _remove_unsupported_claim_text,
     _renumber_citations,
     _verify_claim_support,
     verify_citations_node,
@@ -62,6 +63,20 @@ class ClaimSupportTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Second claim [2]", renumbered)
         claims = _extract_claims(renumbered, 10)
         self.assertEqual([claim["citations"] for claim in claims], [[1], [2]])
+
+    def test_removes_unsupported_claim_sentences(self):
+        body = "Supported claim [1]. Unsupported claim [2]. Another claim [3]."
+        claims = [
+            {"supported": True, "text": "Supported claim [1]."},
+            {"supported": False, "text": "Unsupported claim [2]."},
+            {"supported": False, "text": "Another claim [3]."},
+        ]
+        cleaned, attempted, removed = _remove_unsupported_claim_text(body, claims, 1)
+        self.assertEqual(attempted, 1)
+        self.assertEqual(removed, 1)
+        self.assertIn("Supported claim [1]", cleaned)
+        self.assertNotIn("Unsupported claim [2]", cleaned)
+        self.assertIn("Another claim [3]", cleaned)
 
     def test_claim_sources_select_the_most_relevant_chunk(self):
         claim = {"text": "RAG reduces hallucination by grounding answers.", "citations": [1]}

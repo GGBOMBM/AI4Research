@@ -85,6 +85,7 @@ class ModelGateway:
                 model=model,
                 max_tokens=max_tokens,
                 temperature=temperature,
+                retries=self.settings.llm_chat_http_retries,
             )
         return await self._chat_non_stream(
             messages,
@@ -160,6 +161,7 @@ class ModelGateway:
                 api_key,
                 payload,
                 timeout,
+                retries=self.settings.llm_chat_http_retries,
             )
         except _ProviderError as exc:
             logger.warning("Chat provider HTTP failure status=%s model=%s", exc.status_code, model)

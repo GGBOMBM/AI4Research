@@ -3,7 +3,12 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from app.nodes import _bm25_order, _mmr_select, _section_context
+from app.nodes import (
+    _bm25_order,
+    _mmr_select,
+    _section_context,
+    _select_ranked_papers,
+)
 from app.services.search import SearchService
 
 
@@ -16,6 +21,15 @@ class RetrievalHelperTest(unittest.TestCase):
         ranked = _bm25_order(notes, ["retrieval", "generation", "evidence"], 2)
         self.assertTrue(ranked)
         self.assertEqual(ranked[0][2]["chunk_id"], "a")
+
+    def test_rank_selection_reserves_pdf_capable_paper(self) -> None:
+        scored = [
+            ({"title": "A", "year": 2024, "pdf_url": None}, 0.95),
+            ({"title": "B", "year": 2024, "pdf_url": None}, 0.90),
+            ({"title": "C", "year": 2024, "pdf_url": "https://example.org/c.pdf"}, 0.70),
+        ]
+        selected = _select_ranked_papers(scored, 2, 1)
+        self.assertEqual([paper["title"] for paper in selected], ["A", "C"])
 
     def test_section_context_uses_prefetched_section_evidence(self) -> None:
         settings = SimpleNamespace(

@@ -165,6 +165,40 @@ def claim_support_messages(claims: list[dict[str, Any]]) -> list[dict[str, str]]
     ]
 
 
+def claim_repair_messages(
+    claim_text: str,
+    citations: list[int],
+    sources: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    source_text = "\n\n".join(
+        f"[{item.get('paper_index')}] {_safe_source_text(item.get('title'), 200)}\n"
+        f"{_safe_source_text(item.get('text'), 1200)}"
+        for item in sources
+        if isinstance(item, dict)
+    )
+    return [
+        {
+            "role": "system",
+            "content": (
+                "你是科研 Claim 修正助手。只改写给定句子，使其能由提供的引用来源直接支持。"
+                "必须保留原有引用编号和事实范围，不得新增来源、结论或跨文献推断。"
+                "如果无法在不编造的前提下改写，只输出 DELETE。"
+                "只输出改写后的单句或 DELETE，不要解释，不要代码围栏。"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"原句：{claim_text.strip()}\n"
+                f"引用编号：{', '.join(str(item) for item in citations)}\n\n"
+                "<sources>\n"
+                f"{source_text or '（没有可用来源）'}\n"
+                "</sources>"
+            ),
+        },
+    ]
+
+
 def outline_review_messages(
     question: str,
     keywords: list[str],
@@ -247,7 +281,8 @@ def section_write_messages(
                 "如果证据不足以支持某个判断，要明确写出证据有限。\n"
                 "每句带引用编号的断言必须能在对应来源摘要或 <evidence> 片段中找到直接依据；"
                 "不得仅凭标题、常识或跨文献拼接推断出确定性结论；只能间接支持时请使用谨慎表述。\n"
-                "当前小节控制在约 180–300 个英文单词或 300–500 个中文字符，避免重复和空泛铺陈。\n"
+                "当前小节控制在 120–200 个英文单词或 250–350 个中文字符，最多 2 段；"
+                "不得为了凑篇幅补充来源之外的新结论，避免重复和空泛铺陈。\n"
                 f"输出语言：{language}。不要输出代码围栏。"
             ),
         },
@@ -311,6 +346,8 @@ def critic_revision_messages(
             "content": (
                 "你是科研综述修订助手。根据审稿问题修订草稿，保持原引用编号有效，"
                 "不得新增来源或编造事实；只输出修订后的完整草稿，不要输出说明。"
+                "只做必要修改，尽量保持原稿篇幅和章节结构；除非审稿问题明确要求删除内容，"
+                "不要扩写或新增段落。修订稿应不超过原稿字数/词数的 110%。"
                 "如果某个审稿意见无法在不编造来源的前提下修复，请保留事实谨慎表述。"
             ),
         },

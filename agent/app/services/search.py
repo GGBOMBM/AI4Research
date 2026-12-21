@@ -4,6 +4,7 @@ import asyncio
 import html
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Any
@@ -24,6 +25,21 @@ ATOM_NS = {
 TAG_RE = re.compile(r"<[^>]+>")
 WHITESPACE_RE = re.compile(r"\s+")
 VERSION_RE = re.compile(r"v\d+$")
+_SOURCE_LOCKS: dict[str, asyncio.Lock] = {}
+_SOURCE_LAST_REQUEST: dict[str, float] = {}
+
+
+async def _throttle_source(source: str, min_interval: float) -> None:
+    interval = max(0.0, float(min_interval or 0.0))
+    if interval <= 0:
+        return
+    lock = _SOURCE_LOCKS.setdefault(source, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        wait = interval - (now - _SOURCE_LAST_REQUEST.get(source, 0.0))
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _SOURCE_LAST_REQUEST[source] = time.monotonic()
 
 
 def now_iso() -> str:
@@ -163,9 +179,46 @@ class SearchService:
             cleaned = self._arxiv_query(text)
             if cleaned and cleaned not in arxiv_queries:
                 arxiv_queries.append(cleaned)
-        arxiv_queries = arxiv_queries[:4]
+        arxiv_limit = max(
+            1, min(10, int(getattr(self.settings, "agent_arxiv_query_limit", 4) or 4))
+        )
+        arxiv_queries = arxiv_queries[:arxiv_limit]
         if not arxiv_queries:
             arxiv_queries = [self._arxiv_query(clean_queries[0])]
+        openalex_limit = min(
+            max_queries,
+            max(
+                1,
+                min(
+                    10,
+                    int(
+                        getattr(
+                            self.settings,
+                            "agent_openalex_query_limit",
+                            3,
+                        )
+                        or 3
+                    ),
+                ),
+            ),
+        )
+        crossref_limit = min(
+            max_queries,
+            max(
+                1,
+                min(
+                    10,
+                    int(
+                        getattr(
+                            self.settings,
+                            "agent_crossref_query_limit",
+                            6,
+                        )
+                        or 6
+                    ),
+                ),
+            ),
+        )
 
         warnings: list[str] = []
         failures: dict[str, int] = {}
@@ -188,10 +241,11 @@ class SearchService:
 
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
             tasks = []
-            for query in clean_queries:
+            for query in clean_queries[:openalex_limit]:
                 tasks.append(
                     guarded("openalex", query, self._openalex(client, query, openalex_count))
                 )
+            for query in clean_queries[:crossref_limit]:
                 tasks.append(
                     guarded("crossref", query, self._crossref(client, query, crossref_count))
                 )
@@ -268,6 +322,17 @@ class SearchService:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
             async def fetch(seed: str, direction: str) -> list[dict[str, Any]]:
                 async with semaphore:
+                    await _throttle_source(
+                        "semantic_scholar",
+                        float(
+                            getattr(
+                                self.settings,
+                                "agent_semantic_scholar_min_interval_seconds",
+                                1.0,
+                            )
+                            or 0.0
+                        ),
+                    )
                     response = await self._get(
                         client,
                         "https://api.semanticscholar.org/graph/v1/paper/"
@@ -366,12 +431,20 @@ class SearchService:
         return cleaned[:200]
 
     async def _get(self, client: httpx.AsyncClient, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
-        for attempt in range(3):
+        attempts = 5
+        for attempt in range(attempts):
             response = await client.get(url, params=params)
             if response.status_code == 200:
                 return response
-            if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
-                await asyncio.sleep(1.5 * (attempt + 1))
+            if response.status_code in {429, 500, 502, 503, 504} and attempt < attempts - 1:
+                delay = 1.5 * (2 ** attempt)
+                retry_after = response.headers.get("Retry-After")
+                if retry_after:
+                    try:
+                        delay = max(delay, float(retry_after))
+                    except ValueError:
+                        pass
+                await asyncio.sleep(min(delay, 20.0))
                 continue
             raise SearchError(f"外部数据源返回 HTTP {response.status_code}")
         raise SearchError("外部数据源请求失败")
@@ -388,6 +461,15 @@ class SearchService:
         }
         if self.settings.openalex_email:
             params["mailto"] = self.settings.openalex_email
+        if getattr(self.settings, "openalex_api_key", ""):
+            params["api_key"] = self.settings.openalex_api_key
+        await _throttle_source(
+            "openalex",
+            float(
+                getattr(self.settings, "agent_openalex_min_interval_seconds", 0.6)
+                or 0.0
+            ),
+        )
         response = await self._get(client, "https://api.openalex.org/works", params)
         body = response.json()
         papers: list[dict[str, Any]] = []
@@ -457,6 +539,13 @@ class SearchService:
             "sortBy": "relevance",
             "sortOrder": "descending",
         }
+        await _throttle_source(
+            "arxiv",
+            float(
+                getattr(self.settings, "agent_arxiv_min_interval_seconds", 0.5)
+                or 0.0
+            ),
+        )
         response = await self._get(client, "https://export.arxiv.org/api/query", params)
         root = ET.fromstring(response.text)
         papers: list[dict[str, Any]] = []
@@ -512,6 +601,13 @@ class SearchService:
         params: dict[str, Any] = {"query": query, "rows": max(1, min(1000, rows))}
         if self.settings.crossref_mailto:
             params["mailto"] = self.settings.crossref_mailto
+        await _throttle_source(
+            "crossref",
+            float(
+                getattr(self.settings, "agent_crossref_min_interval_seconds", 0.4)
+                or 0.0
+            ),
+        )
         response = await self._get(client, "https://api.crossref.org/works", params)
         body = response.json()
         message = body.get("message") or {}

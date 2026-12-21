@@ -31,6 +31,11 @@ agent/.data/
 *.swp
 *.swo
 
+# experiment and A/B records
+docs/ab-*.md
+docs/rag-optimization-*.md
+docs/rag-rate-limit-*.md
+
 # local runtime data / generated binaries
 .cache/
 .ruff_cache/

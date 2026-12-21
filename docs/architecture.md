@@ -193,7 +193,8 @@ AI4Research 的目标：用户输入关键词或研究问题，系统自动完�
 - **端到端复测**：复用 Baseline 10 题、仅重跑 Optimized 10 题，OpenAlex 失败从 10/10 降到 0/10，全文覆盖 0.2→2.5，Evidence Rerank 0.7928→0.9786，Critic 0.770→0.790；Claim 支持率 66.00%，仍低于 Baseline 75.49%，且 3/10 任务 critic 修订不可用。详见 `rag-rate-limit-2026-12-21.md`。
 - **Claim 定向改写（v0.21）**：新增 `AGENT_CLAIM_REPAIR_MAX_DELETIONS=2`；未支持 Claim 优先由 Writer 定向改写，删除仅作为兜底；改写后重新清理引用、重编号、重建参考文献和 Claim 复验。3 题 smoke 的 Claim 支持率为 93.3%/100%/100%，但 OpenAlex 无 Key 导致全文 0，暂无法做完整 A/B。
 - **OpenAlex API Key**：2026 年 OpenAlex 提供免费 API Key；无 Key 时每日额度按网络共享，研究机器容易 429。已新增 `OPENALEX_API_KEY` 并随请求发送；用户配置后已重启 Agent。`/rate-limit` 返回 `$1/天`、30 requests/s；两个并发搜索各 37 篇候选/24 篇带 PDF，无 warning。
-- **Key 恢复后 smoke（v0.21）**：3 题全文覆盖均恢复为 3，Claim 支持率 93.3%/92.3%/96.7%，Claim 改写 4/7/8、删除 0/1/0，报告 1,359–1,453 词；尚未重跑 10 题完整 A/B。
+- **Key 恢复后 smoke（v0.21）**：3 题全文覆盖均恢复为 3，Claim 支持率 93.3%/92.3%/96.7%，Claim 改写 4/7/8、删除 0/1/0，报告 1,359–1,453 词。
+- **第七轮完整 10 题外部评估**：全文覆盖 2.7，Evidence Rerank 0.9829，外部 Claim 88.00%，任务内 Claim 91.75%，参考文献精度 100%；Critic 0.740（Baseline 0.774），总 token 124.9k（Baseline 84.0k）。Claim 指标首次明确提升，下一步优化 Claim 改写成本和 Critic medium issues。
 - **后续稳定性调优**：Semantic Scholar seed 从 2 降到 1、最小间隔 1.5 秒；LLM Chat HTTP 重试默认提高到 4（共 5 次尝试）。搜索层复测中无 OpenAlex/Semantic Scholar warning，每个并发任务返回 37 篇候选、23 篇带 PDF，两个并发搜索耗时约 47.8 秒。
 - **报告长度与 critic 保护（v4）**：章节 prompt 限制 120–200 英文词、最多 2 段；章节写作 max_tokens 800；critic 修订 max_tokens 2600 且长度异常增长时拒绝修订。10 题 A/B：报告词数 3,450→1,202，全文 2.3，Evidence Rerank 0.9717，外部 Claim 74.67%，任务内 Claim 82.00%，Critic 0.732（issues 11.2）；但 10/10 个 critic 修订都因长度增长被拒绝，Critic 实际未生效。下一步应调整修订 prompt 使其保持篇幅，再实现未支持 Claim 的定向修正/删除节点。
 

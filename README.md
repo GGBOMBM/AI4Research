@@ -4,6 +4,7 @@ AI4Research 是一个面向科研文献的 AI 研究助手：用户输入研究�
 
 当前仓库已经包含一个可在本地运行的 MVP：Vue 3 前端、Spring Boot 业务服务、Python FastAPI + LangGraph Agent，以及 MySQL / Redis / MinIO / Milvus 基础设施。用户管理、用户级数据隔离和「每人每天 3 次」配额已经落地；人工大纲确认、持久化 Checkpoint、任务取消、PDF 全文 / 章节 / OCR、Markdown / DOCX / PDF 导出、Redis 任务队列与多实例 SSE、模型用量与预算，以及邮箱验证 / 密码重置也已接入。
 
+- 体验地址：[https://ai4research.yeeeeeellow.fun/](https://ai4research.yeeeeeellow.fun/)
 - 架构说明：[docs/architecture.md](docs/architecture.md)
 - 架构图：[docs/architecture.png](docs/architecture.png)
 - 前端说明：[frontend/README.md](frontend/README.md)
